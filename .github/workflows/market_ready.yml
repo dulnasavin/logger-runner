@@ -43,7 +43,7 @@ jobs:
     timeout-minutes: 330
     env:
       PRIVATE_REPO: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-      HISTORY_CODE_SHA: b4d27c46f56da859ffa359ef74b17b056a046232
+      HISTORY_CODE_SHA: 289fb2e1d214de76e732f4d85ffca3d4d9626f44
     steps:
       - name: Checkout reviewed calculation and storage code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803

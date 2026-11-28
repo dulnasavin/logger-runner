@@ -56,7 +56,9 @@ jobs:
           ref: ${{ steps.release.outputs.private_code_sha }}
           path: private_source
           sparse-checkout: |
-            Crypto Logger-Private Repo
+            /Crypto Logger-Private Repo/
+            /binance_history/coins100.json
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Checkout runtime data

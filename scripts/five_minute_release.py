@@ -8,7 +8,7 @@ import re
 import shutil
 from pathlib import Path
 
-SYMBOL = re.compile(r"[A-Z][A-Z0-9]{0,19}\Z")
+SYMBOL = re.compile(r"[A-Z0-9]{1,20}\Z")
 MONTH = re.compile(r"(20[2-9][0-9]|2100)-(0[1-9]|1[0-2])\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 

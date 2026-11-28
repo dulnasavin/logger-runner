@@ -11,7 +11,7 @@ class ReleaseTests(unittest.TestCase):
         archive = root / "archive"
         assets = {}
         for n in range(102):
-            symbol = f"C{n}"
+            symbol = "0G" if n == 0 else f"C{n}"
             path = archive / symbol / "2026" / "11.csv"
             path.parent.mkdir(parents=True)
             path.write_text("timestamp_nz,symbol\n")
@@ -27,6 +27,7 @@ class ReleaseTests(unittest.TestCase):
             staged = root / "staged"
             stage(archive, staged)
             self.assertEqual(len(list(staged.iterdir())), 103)
+            self.assertTrue((staged / "0G-2026-11.csv").is_file())
             verify(archive, staged)
             (staged / "C1-2026-11.csv").write_text("tampered")
             with self.assertRaisesRegex(ValueError, "hash mismatch"):

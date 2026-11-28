@@ -2,7 +2,7 @@
   "schema_version": 2,
   "environment": "production",
   "private_repository": "dulnasavin/Repository-name-crypto-tracker-Private-Yes",
-  "private_commit_sha": "b4d27c46f56da859ffa359ef74b17b056a046232",
+  "private_commit_sha": "289fb2e1d214de76e732f4d85ffca3d4d9626f44",
   "private_data_branch": "runtime-data",
   "capabilities": {
     "logger": "enabled",
