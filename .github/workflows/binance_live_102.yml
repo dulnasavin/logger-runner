@@ -19,7 +19,7 @@ concurrency:
 
 env:
   PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-  HISTORY_CODE_SHA: 0f51d50709a3c54a092e88b6f5ac2337349fb127
+  HISTORY_CODE_SHA: 9ee2523da836e789e410ef2dbaddb61f2f8ba248
 
 jobs:
   live:
