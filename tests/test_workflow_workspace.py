@@ -101,7 +101,7 @@ class WorkflowWorkspaceTests(unittest.TestCase):
         self.assertNotIn('persist-credentials: true', workflow)
         self.assertNotIn('git push', workflow)
         self.assertNotIn('git rebase', workflow)
-        self.assertIn('group: csv-audit', workflow)
+        self.assertIn('group: five-minute-legacy-data-maintenance', workflow)
 
 
     def test_maintenance_refuses_to_rebase_stale_data(self):

@@ -803,6 +803,10 @@ jobs:
               rm -f "$ASKPASS"
               exit 0
             fi
+            if git cat-file -e "$REMOTE_DATA_SHA:five_minute/partition_manifest.json" 2>/dev/null; then
+              echo "::error::Partition migration has frozen the legacy CSV; complete the v2 cutover."
+              exit 1
+            fi
             if test "$REMOTE_DATA_SHA" != "$STARTING_DATA_SHA"; then
               echo "❌ Runtime-data changed concurrently; no overwrite attempted"
               exit 1
