@@ -1,7 +1,22 @@
-name: "Crypto Logger | One-time partition migration"
+name: "Crypto Logger | Migrate or restore baseline partitions"
 
 on:
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Migrate the source CSV or restore one indexed baseline file
+        required: true
+        type: choice
+        options: [migrate, restore]
+        default: migrate
+      partition:
+        description: Restore only, for example prices/0G/2026/11.csv
+        required: false
+        type: string
+      source_snapshot:
+        description: Optional original runtime commit when the legacy CSV has since changed
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -17,11 +32,20 @@ jobs:
     env:
       PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
       DATA_BRANCH: runtime-data
+      OPERATION: ${{ inputs.operation }}
+      PARTITION: ${{ inputs.partition }}
+      SOURCE_SNAPSHOT: ${{ inputs.source_snapshot }}
     steps:
       - name: Require public main
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/main"
+          if [[ "$OPERATION" == restore ]]; then
+            [[ "$PARTITION" =~ ^prices/[A-Z0-9]{1,20}/[0-9]{4}/(0[1-9]|1[0-2])[.]csv$ ]]
+            [[ -z "$SOURCE_SNAPSHOT" || "$SOURCE_SNAPSHOT" =~ ^[0-9a-f]{40}$ ]]
+          else
+            [[ "$OPERATION" == migrate && -z "$PARTITION" && -z "$SOURCE_SNAPSHOT" ]]
+          fi
 
       - name: Checkout public authority
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -55,6 +79,7 @@ jobs:
           persist-credentials: false
 
       - name: Copy and verify legacy rows before publishing
+        if: inputs.operation == 'migrate'
         env:
           PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"
@@ -101,11 +126,55 @@ jobs:
           cp -a -- "${RUNNER_TEMP}/partition-migration/." five_minute/
           git config user.name github-actions
           git config user.email actions@github.com
-          git add -- five_minute/prices five_minute/partition_manifest.json
+          git add -- five_minute/prices five_minute/history_seed.csv five_minute/partition_manifest.json
           git commit -m "Migrate verified legacy CSV into per-coin monthly partitions"
-          git push origin "HEAD:$DATA_BRANCH"
           local_sha="$(git rev-parse HEAD)"
-          remote_sha="$(git ls-remote origin "refs/heads/$DATA_BRANCH" | awk '{print $1}')"
-          test "$local_sha" = "$remote_sha"
+          git push origin "HEAD:$DATA_BRANCH" || true
+          git fetch origin "$DATA_BRANCH"
+          git merge-base --is-ancestor "$local_sha" FETCH_HEAD
           echo "Verified migration commit: $local_sha" >> "$GITHUB_STEP_SUMMARY"
           echo "The original price_log.csv and csv_state.json remain intact." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore a verified baseline file and check its remote commit
+        if: inputs.operation == 'restore'
+        env:
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          cd private_data
+          git config user.name github-actions
+          git config user.email actions@github.com
+          export GIT_ASKPASS="$RUNNER_TEMP/partition-askpass"
+          trap 'rm -f "$GIT_ASKPASS" "$RUNNER_TEMP/frozen-baseline.csv"' EXIT
+          umask 077
+          cat > "$GIT_ASKPASS" <<'SH'
+          #!/bin/sh
+          case "$1" in
+            *Username*) echo x-access-token ;;
+            *Password*) printf '%s\n' "$PRIVATE_DATA_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          SH
+          chmod 700 "$GIT_ASKPASS"
+          source_file=price_log.csv
+          if [[ -n "$SOURCE_SNAPSHOT" ]]; then
+            git fetch --depth=1 origin "$SOURCE_SNAPSHOT"
+            source_file="$RUNNER_TEMP/frozen-baseline.csv"
+            git show "$SOURCE_SNAPSHOT:price_log.csv" > "$source_file"
+          fi
+          for attempt in 1 2 3 4 5; do
+            git fetch origin "$DATA_BRANCH"
+            git reset --hard FETCH_HEAD
+            python "$GITHUB_WORKSPACE/private_source/Crypto Logger-Private Repo/five_minute_store.py" restore-baseline \
+              --root five_minute --state csv_state.json --source "$source_file" --partition "$PARTITION"
+            git add -- "five_minute/$PARTITION"
+            if git diff --cached --quiet; then exit 0; fi
+            git commit -qm "Restore verified baseline $PARTITION"
+            commit="$(git rev-parse HEAD)"
+            git push origin "HEAD:$DATA_BRANCH" || true
+            git fetch origin "$DATA_BRANCH"
+            if git merge-base --is-ancestor "$commit" FETCH_HEAD; then exit 0; fi
+          done
+          echo "::error::Restoration did not reach the remote branch"
+          exit 1
