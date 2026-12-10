@@ -4,17 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Migrate the source CSV or restore one indexed baseline file
+        description: Rehearse without publishing, migrate once, or restore one baseline file
         required: true
         type: choice
-        options: [migrate, restore]
-        default: migrate
+        options: [rehearse, migrate, restore]
+        default: rehearse
       partition:
         description: Restore only, for example prices/0G/2026/11.csv
         required: false
         type: string
       source_snapshot:
-        description: Historical source commit for migrations created before the source commit was recorded
+        description: Optional expected source commit, or the original snapshot for an older restore
         required: false
         type: string
 
@@ -40,11 +40,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/main"
+          [[ -z "$SOURCE_SNAPSHOT" || "$SOURCE_SNAPSHOT" =~ ^[0-9a-f]{40}$ ]]
           if [[ "$OPERATION" == restore ]]; then
             [[ "$PARTITION" =~ ^prices/[A-Z0-9]{1,20}/[0-9]{4}/(0[1-9]|1[0-2])[.]csv$ ]]
-            [[ -z "$SOURCE_SNAPSHOT" || "$SOURCE_SNAPSHOT" =~ ^[0-9a-f]{40}$ ]]
           else
-            [[ "$OPERATION" == migrate && -z "$PARTITION" && -z "$SOURCE_SNAPSHOT" ]]
+            [[ "$OPERATION" == migrate || "$OPERATION" == rehearse ]]
+            [[ -z "$PARTITION" ]]
           fi
 
       - name: Checkout public authority
@@ -73,40 +74,24 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.PRIVATE_REPOSITORY }}
-          token: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ (inputs.operation == 'rehearse' && secrets.PRIVATE_CODE_READ_TOKEN) || (inputs.operation != 'rehearse' && secrets.PRIVATE_DATA_WRITE_TOKEN) || secrets.PRIVATE_REPO_TOKEN }}
           ref: ${{ env.DATA_BRANCH }}
           path: private_data
           persist-credentials: false
 
       - name: Copy and verify legacy rows before publishing
-        if: inputs.operation == 'migrate'
+        if: inputs.operation == 'migrate' || inputs.operation == 'rehearse'
         env:
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_DATA_TOKEN: ${{ (inputs.operation == 'rehearse' && secrets.PRIVATE_CODE_READ_TOKEN) || (inputs.operation != 'rehearse' && secrets.PRIVATE_DATA_WRITE_TOKEN) || secrets.PRIVATE_REPO_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
           SCRIPT="$GITHUB_WORKSPACE/private_source/Crypto Logger-Private Repo/five_minute_store.py"
           test -s "$SCRIPT"
-          test -s private_data/price_log.csv
-          test -s private_data/csv_state.json
-          test ! -e private_data/five_minute/partition_manifest.json || {
-            echo "::error::Migration already published; do not overwrite it"
-            exit 1
-          }
-          SOURCE_COMMIT="$(git -C private_data rev-parse HEAD)"
-          START_CSV_SHA="$(git -C private_data rev-parse HEAD:price_log.csv)"
-          START_STATE_SHA="$(git -C private_data rev-parse HEAD:csv_state.json)"
-          python "$SCRIPT" migrate \
-            --source private_data/price_log.csv \
-            --state private_data/csv_state.json \
-            --destination "${RUNNER_TEMP}/partition-migration"
-          manifest="${RUNNER_TEMP}/partition-migration/partition_manifest.json"
-          jq --arg source_commit "$SOURCE_COMMIT" '.source_commit = $source_commit' \
-            "$manifest" > "$manifest.new"
-          mv -- "$manifest.new" "$manifest"
-          python "$SCRIPT" verify --root "${RUNNER_TEMP}/partition-migration"
-          ASKPASS="${RUNNER_TEMP}/five-minute-migrate-askpass"
-          trap 'rm -f "$ASKPASS"' EXIT
+          umask 077
+          scratch="$(mktemp -d "$RUNNER_TEMP/partition-migration.XXXXXX")"
+          ASKPASS="$scratch/askpass"
+          trap 'rm -rf -- "$scratch"' EXIT
           printf '%s\n' '#!/bin/sh' \
             'case "$1" in' \
             '  *Username*) printf "%s\\n" "x-access-token" ;;' \
@@ -116,30 +101,102 @@ jobs:
           chmod 700 "$ASKPASS"
           export GIT_ASKPASS="$ASKPASS"
           cd private_data
-          git fetch origin "$DATA_BRANCH"
-          git reset --hard FETCH_HEAD
-          test "$(git rev-parse HEAD:price_log.csv)" = "$START_CSV_SHA" || {
-            echo "::error::Legacy CSV changed during migration; rerun from a fresh snapshot"
-            exit 1
+          die() { echo "::error::$1"; exit 1; }
+
+          check_snapshot() {
+            if [[ -n "$SOURCE_SNAPSHOT" && "$SOURCE_SNAPSHOT" != "$1" ]]; then
+              die "The requested source snapshot differs from the available source"
+            fi
           }
-          test "$(git rev-parse HEAD:csv_state.json)" = "$START_STATE_SHA" || {
-            echo "::error::Generation changed during migration; rerun"
-            exit 1
+
+          freeze_source() {
+            local revision="$1"
+            if git cat-file -e "$revision:.price_log.csv.transaction.json" 2>/dev/null; then
+              die "The frozen source has a pending CSV transaction; resolve it before migration"
+            fi
+            git show "$revision:price_log.csv" > "$scratch/price_log.csv"
+            git show "$revision:csv_state.json" > "$scratch/csv_state.json"
           }
-          test ! -e five_minute/partition_manifest.json
-          mkdir -p five_minute
-          cp -a -- "${RUNNER_TEMP}/partition-migration/." five_minute/
+
+          verify_and_prove_restore() {
+            local root="$1" manifest="$1/partition_manifest.json" proof partition source_hash verified
+            [[ -f "$manifest" && ! -L "$manifest" ]] || die "Missing or unsafe migration manifest"
+            source_hash="$(sha256sum "$scratch/price_log.csv" | cut -d ' ' -f 1)"
+            verified="$(python "$SCRIPT" verify --root "$root")"
+            jq -e --arg sha "$source_hash" --argjson verified "$verified" '
+              .source_sha256 == $sha and .source_rows > 0 and .source_rows == $verified.rows
+              and (.partitions | length) == $verified.partitions and .history_seed_sha256 != null
+            ' "$manifest" >/dev/null || die "Source hash or baseline totals differ, or the source has no rows"
+            partition="$(jq -er '.partitions | to_entries | max_by(.value.rows) | .key' "$manifest")"
+            proof="$(mktemp -d "$scratch/restore.XXXXXX")"
+            cp -- "$manifest" "$proof/partition_manifest.json"
+            python "$SCRIPT" restore-baseline --root "$proof" --source "$scratch/price_log.csv" \
+              --state "$scratch/csv_state.json" --partition "$partition"
+            cmp -- "$root/$partition" "$proof/$partition"
+            echo "Frozen source $SOURCE_COMMIT. Verified $(jq -r '.rows' <<< "$verified") rows in $(jq -r '.partitions' <<< "$verified") partitions. Restored $partition byte for byte." >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          if [[ -e five_minute/partition_manifest.json ]]; then
+            [[ ! -L five_minute && ! -L five_minute/partition_manifest.json ]] || die "Unsafe published baseline path"
+            pinned="$(jq -er '.source_commit // "" | strings' five_minute/partition_manifest.json)"
+            SOURCE_COMMIT="${pinned:-$SOURCE_SNAPSHOT}"
+            [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "Provide the original source_snapshot for this older migration"
+            check_snapshot "$SOURCE_COMMIT"
+            if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+              git fetch --depth=1 origin "$SOURCE_COMMIT"
+            fi
+            freeze_source "$SOURCE_COMMIT"
+            verify_and_prove_restore five_minute
+            echo "Existing migration verified. No new commit was created." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          [[ ! -e five_minute && ! -L five_minute ]] || die "Partial five_minute target exists; inspect it before migration"
+          python "$GITHUB_WORKSPACE/scripts/verify_collection_mode.py" --require legacy
+          SOURCE_COMMIT="$(git rev-parse HEAD)"
+          check_snapshot "$SOURCE_COMMIT"
+          freeze_source "$SOURCE_COMMIT"
+          START_CSV_SHA="$(git rev-parse "$SOURCE_COMMIT:price_log.csv")"
+          START_STATE_SHA="$(git rev-parse "$SOURCE_COMMIT:csv_state.json")"
+          staged="$scratch/five_minute"
+          python "$SCRIPT" migrate --source "$scratch/price_log.csv" \
+            --state "$scratch/csv_state.json" --destination "$staged"
+          [[ "$(git hash-object --no-filters "$scratch/price_log.csv")" == "$START_CSV_SHA" &&
+             "$(git hash-object --no-filters "$scratch/csv_state.json")" == "$START_STATE_SHA" ]] || die "Migration changed a frozen input"
+          manifest="$staged/partition_manifest.json"
+          jq --arg source_commit "$SOURCE_COMMIT" '.source_commit = $source_commit' "$manifest" > "$manifest.new"
+          mv -- "$manifest.new" "$manifest"
+          verify_and_prove_restore "$staged"
+          if [[ "$OPERATION" == rehearse ]]; then
+            echo "Rehearsal finished without publishing." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
           git config user.name github-actions
           git config user.email actions@github.com
-          git add -- five_minute/prices five_minute/history_seed.csv five_minute/partition_manifest.json
-          git commit -m "Migrate verified legacy CSV into per-coin monthly partitions"
-          local_sha="$(git rev-parse HEAD)"
-          git push origin "HEAD:$DATA_BRANCH" || true
-          git fetch origin "$DATA_BRANCH"
-          git merge-base --is-ancestor "$local_sha" FETCH_HEAD
-          echo "Verified migration commit: $local_sha" >> "$GITHUB_STEP_SUMMARY"
-          echo "Frozen recovery source commit: $SOURCE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
-          echo "The original price_log.csv and csv_state.json remain intact." >> "$GITHUB_STEP_SUMMARY"
+          for attempt in 1 2 3; do
+            git fetch origin "$DATA_BRANCH"
+            git reset --hard FETCH_HEAD
+            [[ "$(git rev-parse HEAD:price_log.csv)" == "$START_CSV_SHA" ]] || die "Legacy CSV changed during migration; use a fresh snapshot"
+            [[ "$(git rev-parse HEAD:csv_state.json)" == "$START_STATE_SHA" ]] || die "Legacy generation state changed during migration; use a fresh snapshot"
+            [[ ! -e .price_log.csv.transaction.json && ! -L .price_log.csv.transaction.json ]] || die "A legacy CSV transaction appeared during migration"
+            [[ ! -e five_minute && ! -L five_minute ]] || die "A five_minute target appeared during migration; inspect or rerun to verify"
+            cp -a -- "$staged" five_minute
+            git add -- five_minute/prices five_minute/history_seed.csv five_minute/partition_manifest.json
+            git commit -m "Migrate verified legacy CSV into per-coin monthly partitions"
+            local_sha="$(git rev-parse HEAD)"
+            git push origin "HEAD:$DATA_BRANCH" || true
+            git fetch origin "$DATA_BRANCH"
+            if git merge-base --is-ancestor "$local_sha" FETCH_HEAD; then
+              git diff --quiet "$local_sha" FETCH_HEAD -- five_minute/prices five_minute/history_seed.csv \
+                five_minute/partition_manifest.json price_log.csv csv_state.json || die "Published baseline or legacy source changed after the migration commit"
+              echo "Verified migration commit: $local_sha" >> "$GITHUB_STEP_SUMMARY"
+              echo "The original price_log.csv and csv_state.json remain intact." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep "$attempt"
+          done
+          die "Could not confirm publication on runtime-data; rerun to verify remote state"
 
       - name: Restore a verified baseline file and check its remote commit
         if: inputs.operation == 'restore'
