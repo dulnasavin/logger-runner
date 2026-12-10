@@ -21,7 +21,7 @@ env:
   PRIVATE_DATA_BRANCH: runtime-data
 
 concurrency:
-  group: csv-audit
+  group: five-minute-legacy-data-maintenance
   cancel-in-progress: false
   queue: max
 
@@ -50,6 +50,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Require legacy collection mode
+        run: python scripts/verify_collection_mode.py --require legacy
 
       - name: Validate enabled runtime-maintenance capability
         id: release
@@ -87,6 +90,14 @@ jobs:
           path: private_data
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Require unmigrated runtime data
+        run: |
+          set -euo pipefail
+          if git -C private_data cat-file -e HEAD:five_minute/partition_manifest.json 2>/dev/null; then
+            echo "::error::Partition migration has frozen the legacy CSV. Use five-minute partition audit or restore."
+            exit 1
+          fi
 
       - name: Verify runtime source ancestry
         run: |

@@ -14,7 +14,7 @@ on:
         required: false
         type: string
       source_snapshot:
-        description: Optional original runtime commit when the legacy CSV has since changed
+        description: Historical source commit for migrations created before the source commit was recorded
         required: false
         type: string
 
@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: crypto-five-minute-migration
+  group: five-minute-legacy-data-maintenance
   cancel-in-progress: false
 
 jobs:
@@ -93,12 +93,17 @@ jobs:
             echo "::error::Migration already published; do not overwrite it"
             exit 1
           }
+          SOURCE_COMMIT="$(git -C private_data rev-parse HEAD)"
           START_CSV_SHA="$(git -C private_data rev-parse HEAD:price_log.csv)"
           START_STATE_SHA="$(git -C private_data rev-parse HEAD:csv_state.json)"
           python "$SCRIPT" migrate \
             --source private_data/price_log.csv \
             --state private_data/csv_state.json \
             --destination "${RUNNER_TEMP}/partition-migration"
+          manifest="${RUNNER_TEMP}/partition-migration/partition_manifest.json"
+          jq --arg source_commit "$SOURCE_COMMIT" '.source_commit = $source_commit' \
+            "$manifest" > "$manifest.new"
+          mv -- "$manifest.new" "$manifest"
           python "$SCRIPT" verify --root "${RUNNER_TEMP}/partition-migration"
           ASKPASS="${RUNNER_TEMP}/five-minute-migrate-askpass"
           trap 'rm -f "$ASKPASS"' EXIT
@@ -133,6 +138,7 @@ jobs:
           git fetch origin "$DATA_BRANCH"
           git merge-base --is-ancestor "$local_sha" FETCH_HEAD
           echo "Verified migration commit: $local_sha" >> "$GITHUB_STEP_SUMMARY"
+          echo "Frozen recovery source commit: $SOURCE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
           echo "The original price_log.csv and csv_state.json remain intact." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore a verified baseline file and check its remote commit
@@ -157,15 +163,26 @@ jobs:
           esac
           SH
           chmod 700 "$GIT_ASKPASS"
-          source_file=price_log.csv
-          if [[ -n "$SOURCE_SNAPSHOT" ]]; then
-            git fetch --depth=1 origin "$SOURCE_SNAPSHOT"
-            source_file="$RUNNER_TEMP/frozen-baseline.csv"
-            git show "$SOURCE_SNAPSHOT:price_log.csv" > "$source_file"
-          fi
+          source_file="$RUNNER_TEMP/frozen-baseline.csv"
+          cached_source=""
           for attempt in 1 2 3 4 5; do
             git fetch origin "$DATA_BRANCH"
             git reset --hard FETCH_HEAD
+            pinned="$(jq -er '.source_commit // "" | strings' five_minute/partition_manifest.json)"
+            if [[ -n "$pinned" && -n "$SOURCE_SNAPSHOT" && "$SOURCE_SNAPSHOT" != "$pinned" ]]; then
+              echo "::error::Requested source differs from the migration source"
+              exit 1
+            fi
+            source_commit="${pinned:-$SOURCE_SNAPSHOT}"
+            if ! [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Older migrations require the original source_snapshot commit"
+              exit 1
+            fi
+            if [[ "$source_commit" != "$cached_source" ]]; then
+              git fetch --depth=1 origin "$source_commit"
+              git show "$source_commit:price_log.csv" > "$source_file"
+              cached_source="$source_commit"
+            fi
             python "$GITHUB_WORKSPACE/private_source/Crypto Logger-Private Repo/five_minute_store.py" restore-baseline \
               --root five_minute --state csv_state.json --source "$source_file" --partition "$PARTITION"
             git add -- "five_minute/$PARTITION"

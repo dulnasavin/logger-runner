@@ -1,7 +1,9 @@
 name: "Crypto Logger | Ordered receipt writer"
-run-name: "Crypto Logger | Writer | ${{ inputs.receipt_path }}"
+run-name: "Crypto Logger | Writer | ${{ inputs.receipt_path || 'reconcile' }}"
 
 on:
+  schedule:
+    - cron: '21 * * * *'
   workflow_dispatch:
     inputs:
       receipt_path:
@@ -19,7 +21,30 @@ concurrency:
   queue: max
 
 jobs:
+  mode:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      enabled: ${{ steps.mode.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check protected collection mode
+        id: mode
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] && python scripts/verify_collection_mode.py --require legacy; then
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+          else
+            python scripts/verify_collection_mode.py --require v2
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          fi
+
   write:
+    needs: mode
+    if: needs.mode.outputs.enabled == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -102,6 +127,15 @@ jobs:
             day="${RECEIPT_REL#inbox/}"
             day="${day%/*}"
             git sparse-checkout add --no-cone "/five_minute/inbox/$day/" "/five_minute/ledger/$day/"
+          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            # Today and the two preceding UTC dates cover at least 48 hours.
+            # Manual reconciliation without a receipt path still checks all dates.
+            sparse_days=()
+            for offset in 0 1 2; do
+              day="$(date -u -d "$offset days ago" +%Y/%m/%d)"
+              sparse_days+=("/five_minute/inbox/$day/" "/five_minute/ledger/$day/")
+            done
+            git sparse-checkout add --no-cone "${sparse_days[@]}"
           else
             git sparse-checkout add --no-cone /five_minute/inbox/ /five_minute/ledger/
           fi
@@ -118,7 +152,11 @@ jobs:
               paths+=("five_minute/$RECEIPT_REL")
             else
               pending_json="$(python "$SCRIPT" pending --root five_minute)"
+              pending_count="$(jq -er 'if type == "array" then length else error("invalid backlog") end' <<< "$pending_json")"
               mapfile -t pending < <(jq -r '.[:50][]' <<< "$pending_json")
+              if (( pending_count > 50 )); then
+                echo "::warning::$pending_count unapplied receipts in scope. This run handles up to 50; run manual reconciliation for older backlog."
+              fi
               for relative in "${pending[@]}"; do
                 paths+=("five_minute/$relative")
               done

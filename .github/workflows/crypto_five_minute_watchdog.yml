@@ -125,7 +125,8 @@ jobs:
             start="$(jq -r '.start' "$RUNNER_TEMP/audit-plan.json")"
             end="$(jq -r '.end' "$RUNNER_TEMP/audit-plan.json")"
             python "$SCRIPT" audit --root five_minute --start "$start" --end "$end" \
-              > "$RUNNER_TEMP/audit-gaps.json"
+              > "$RUNNER_TEMP/audit-report.json"
+            jq -e '.gaps | objects' "$RUNNER_TEMP/audit-report.json" > "$RUNNER_TEMP/audit-gaps.json"
             python "$WATCHDOG" record --mode "$MODE" \
               --state five_minute/audit_state.json --plan "$RUNNER_TEMP/audit-plan.json" \
               --gaps "$RUNNER_TEMP/audit-gaps.json" --output "$RUNNER_TEMP/audit-record.json" \
@@ -151,10 +152,10 @@ jobs:
               > five_minute/audit_state.json
             git add -- "five_minute/audits/$name" five_minute/audit_state.json
             git commit -m "Audit expected five-minute slots $start to $end"
-            if git push origin "HEAD:$DATA_BRANCH"; then
-              local_sha="$(git rev-parse HEAD)"
-              remote_sha="$(git ls-remote origin "refs/heads/$DATA_BRANCH" | awk '{print $1}')"
-              test "$local_sha" = "$remote_sha"
+            local_sha="$(git rev-parse HEAD)"
+            git push origin "HEAD:$DATA_BRANCH" || true
+            git fetch origin "$DATA_BRANCH"
+            if git merge-base --is-ancestor "$local_sha" FETCH_HEAD; then
               echo "Audited $start through $end; missing markets: $missing" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
