@@ -25,6 +25,12 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Install hash-locked VPN helper dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        python -m pip install --require-hashes --only-binary=:all: \
+          --requirement "private_source/Crypto Logger-Private Repo/requirements.lock"
     - name: Install OpenVPN
       shell: bash
       run: |
