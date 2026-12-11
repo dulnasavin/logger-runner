@@ -90,7 +90,7 @@ jobs:
           set -euo pipefail
           test -n "$PRIVATE_DATA_TOKEN"
           SCRIPT="$GITHUB_WORKSPACE/private_source/Crypto Logger-Private Repo/five_minute_store.py"
-          WATCHDOG="$GITHUB_WORKSPACE/scripts/five_minute_watchdog.py"
+          WATCHDOG="$GITHUB_WORKSPACE/scripts/crypto_runner_5min_watchdog.py"
           MODE="$GITHUB_WORKSPACE/config/five_minute_collection.json"
           test -s "$SCRIPT"
           test -s "$WATCHDOG"

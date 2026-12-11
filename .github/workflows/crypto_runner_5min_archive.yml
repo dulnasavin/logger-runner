@@ -101,8 +101,8 @@ jobs:
             --root private_data/five_minute --destination "$archive" \
             --year "$ARCHIVE_YEAR" --month "$(expr "$ARCHIVE_MONTH" + 0)" \
             --first-slot-utc "$FIRST_SLOT_UTC"
-          python scripts/five_minute_release.py stage --archive "$archive" --directory "$staged"
-          metadata="$(python scripts/five_minute_release.py metadata --archive "$archive")"
+          python scripts/crypto_runner_5min_release.py stage --archive "$archive" --directory "$staged"
+          metadata="$(python scripts/crypto_runner_5min_release.py metadata --archive "$archive")"
           generation="$(jq -r .generation <<< "$metadata")"
           status="$(jq -r .status <<< "$metadata")"
           manifest_sha="$(jq -r .manifest_sha256 <<< "$metadata")"
@@ -131,7 +131,7 @@ jobs:
           fi
           mkdir "$downloaded"
           gh release download "$tag" -R "$PRIVATE_REPOSITORY" --dir "$downloaded"
-          python scripts/five_minute_release.py verify --archive "$archive" --directory "$downloaded"
+          python scripts/crypto_runner_5min_release.py verify --archive "$archive" --directory "$downloaded"
           if jq -e '.isDraft' "${RUNNER_TEMP}/remote-release.json" >/dev/null; then
             gh release edit "$tag" -R "$PRIVATE_REPOSITORY" --draft=false --prerelease --latest=false
           fi

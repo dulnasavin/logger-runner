@@ -50,18 +50,18 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/main"
           python scripts/verify_collection_mode.py --require v2
-          slot="$(python scripts/five_minute_handoff.py resolve \
+          slot="$(python scripts/crypto_runner_5min_handoff.py resolve \
             --slot "$SLOT_UTC" --trigger-unix "$TRIGGER_UNIX")"
           echo "SLOT_UTC=$slot" >> "$GITHUB_ENV"
           SLOT_UTC="$slot"
-          seconds="$(python scripts/five_minute_handoff.py wait --slot "$SLOT_UTC")"
+          seconds="$(python scripts/crypto_runner_5min_handoff.py wait --slot "$SLOT_UTC")"
           echo "Handoff opens 10 seconds before $SLOT_UTC; waiting $seconds seconds"
           sleep "$seconds"
 
       - name: Choose and permanently claim one lane
         id: route
         env:
-          WORKFLOW: crypto_collector_v2.yml
+          WORKFLOW: crypto_runner_5min.yml
           PRIVATE_REPO: dulnasavin/Repository-name-crypto-tracker-Private-Yes
           PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
         run: |
@@ -69,11 +69,11 @@ jobs:
           test -n "$PRIVATE_DATA_TOKEN"
           gh api "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs?per_page=100" > "$RUNNER_TEMP/collector-runs.json"
           echo "Advisory running-time estimate (not used to choose a lane):"
-          python scripts/five_minute_handoff.py forecast --slot "$SLOT_UTC" \
+          python scripts/crypto_runner_5min_handoff.py forecast --slot "$SLOT_UTC" \
             --input "$RUNNER_TEMP/collector-runs.json"
-          lane="$(python scripts/lane_lease.py reserve "$RUNNER_TEMP/collector-runs.json")"
-          path="$(python scripts/five_minute_handoff.py path --slot "$SLOT_UTC")"
-          python scripts/five_minute_handoff.py claim --slot "$SLOT_UTC" \
+          lane="$(python scripts/crypto_runner_5min_lane_lease.py reserve "$RUNNER_TEMP/collector-runs.json")"
+          path="$(python scripts/crypto_runner_5min_handoff.py path --slot "$SLOT_UTC")"
+          python scripts/crypto_runner_5min_handoff.py claim --slot "$SLOT_UTC" \
             --lane "$lane" --run-id "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/slot-claim.json"
           content="$(base64 -w0 "$RUNNER_TEMP/slot-claim.json")"
           claimed=0
