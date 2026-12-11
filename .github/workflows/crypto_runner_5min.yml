@@ -1,4 +1,4 @@
-name: "Crypto Logger | 5min Collector"
+name: "5min Crypto Runner"
 run-name: "Crypto Logger | ${{ inputs.lane }} | ${{ inputs.slot_utc }}"
 
 on:
@@ -109,12 +109,12 @@ jobs:
           set -euo pipefail
           python scripts/verify_collection_mode.py --require v2
           test -n "$PRIVATE_DATA_TOKEN"
-          python scripts/lane_lease.py verify
-          path="$(python scripts/five_minute_handoff.py path --slot "$SLOT_UTC")"
+          python scripts/crypto_runner_5min_lane_lease.py verify
+          path="$(python scripts/crypto_runner_5min_handoff.py path --slot "$SLOT_UTC")"
           GH_TOKEN="$PRIVATE_DATA_TOKEN" gh api \
             "repos/dulnasavin/Repository-name-crypto-tracker-Private-Yes/contents/$path?ref=runtime-data" \
             > "$RUNNER_TEMP/slot-claim-response.json"
-          python scripts/five_minute_handoff.py verify --slot "$SLOT_UTC" \
+          python scripts/crypto_runner_5min_handoff.py verify --slot "$SLOT_UTC" \
             --lane "$LANE" --run-id "$CLAIM_RUN_ID" \
             --input "$RUNNER_TEMP/slot-claim-response.json"
 
@@ -667,7 +667,7 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           set -euo pipefail
-          seconds="$(python scripts/five_minute_handoff.py wait \
+          seconds="$(python scripts/crypto_runner_5min_handoff.py wait \
             --slot "$FIVE_MINUTE_SLOT_UTC" --lead-seconds 0)"
           sleep "$seconds"
           cd private_logger/"Crypto Logger-Private Repo"
@@ -810,7 +810,7 @@ jobs:
         run: |
           set -euo pipefail
           if git -C private_data cat-file -e HEAD:five_minute/partition_manifest.json 2>/dev/null; then
-            gh workflow run crypto_five_minute_writer.yml --ref main \
+            gh workflow run crypto_runner_5min_writer.yml --ref main \
               -f receipt_path="$RECEIPT_REL"
             echo "Queued ordered writer for $RECEIPT_REL"
           else
