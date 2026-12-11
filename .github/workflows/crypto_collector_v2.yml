@@ -1,4 +1,4 @@
-name: "Crypto Logger | Collector v2"
+name: "Crypto Logger | 5min Collector"
 run-name: "Crypto Logger | ${{ inputs.lane }} | ${{ inputs.slot_utc }}"
 
 on:
