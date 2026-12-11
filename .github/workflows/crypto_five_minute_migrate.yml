@@ -133,7 +133,7 @@ jobs:
             python "$SCRIPT" restore-baseline --root "$proof" --source "$scratch/price_log.csv" \
               --state "$scratch/csv_state.json" --partition "$partition"
             cmp -- "$root/$partition" "$proof/$partition"
-            echo "Frozen source $SOURCE_COMMIT. Verified $(jq -r '.rows' <<< "$verified") rows in $(jq -r '.partitions' <<< "$verified") partitions. Restored $partition byte for byte." >> "$GITHUB_STEP_SUMMARY"
+            echo "Frozen source $SOURCE_COMMIT. Verified $(jq -r '.rows' <<< "$verified") rows in $(jq -r '.partitions' <<< "$verified") monthly partitions ($(jq -r '.partition_timezone // "Pacific/Auckland"' "$manifest")). Restored $partition byte for byte." >> "$GITHUB_STEP_SUMMARY"
           }
 
           if [[ -e five_minute/partition_manifest.json ]]; then
@@ -164,6 +164,7 @@ jobs:
           [[ "$(git hash-object --no-filters "$scratch/price_log.csv")" == "$START_CSV_SHA" &&
              "$(git hash-object --no-filters "$scratch/csv_state.json")" == "$START_STATE_SHA" ]] || die "Migration changed a frozen input"
           manifest="$staged/partition_manifest.json"
+          jq -e '.partition_timezone == "UTC"' "$manifest" >/dev/null || die "New baseline partitions must use UTC calendar months"
           jq --arg source_commit "$SOURCE_COMMIT" '.source_commit = $source_commit' "$manifest" > "$manifest.new"
           mv -- "$manifest.new" "$manifest"
           verify_and_prove_restore "$staged"

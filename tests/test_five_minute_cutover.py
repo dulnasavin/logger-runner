@@ -159,6 +159,7 @@ class MigrationWorkflowTests(unittest.TestCase):
                 (root / partition).write_bytes(source)
                 (root / "history_seed.csv").write_bytes(source)
                 manifest = {"source_sha256": hashlib.sha256(source).hexdigest(),
+                            "partition_timezone": os.environ.get("TEST_PARTITION_TIMEZONE", "UTC"),
                             "source_rows": 1, "history_seed_sha256": "fixture",
                             "partitions": {partition: {"rows": 1}}}
                 (root / "partition_manifest.json").write_text(json.dumps(manifest))
@@ -201,6 +202,7 @@ class MigrationWorkflowTests(unittest.TestCase):
         rehearsal = self.run_migration("rehearse")
         self.assertEqual(rehearsal.returncode, 0, rehearsal.stderr)
         self.assertIn("byte for byte", self.summary.read_text())
+        self.assertIn("monthly partitions (UTC)", self.summary.read_text())
         self.assertEqual(self.remote_head(), self.original)
         self.assertFalse((self.repo / "five_minute").exists())
 
@@ -222,6 +224,7 @@ class MigrationWorkflowTests(unittest.TestCase):
         failed = self.run_migration("migrate", TEST_BAD_RESTORE="1")
         self.assertNotEqual(failed.returncode, 0)
         self.assertEqual(self.remote_head(), self.original)
+
         partial = self.repo / "five_minute/unfinished.txt"
         partial.parent.mkdir()
         partial.write_text("preserve for review")
@@ -229,6 +232,12 @@ class MigrationWorkflowTests(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("Partial five_minute target exists", rejected.stdout)
         self.assertEqual(partial.read_text(), "preserve for review")
+        self.assertEqual(self.remote_head(), self.original)
+
+    def test_refuses_new_baseline_using_auckland_months(self):
+        rejected = self.run_migration("migrate", TEST_PARTITION_TIMEZONE="Pacific/Auckland")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("must use UTC calendar months", rejected.stdout)
         self.assertEqual(self.remote_head(), self.original)
 
     def test_mismatched_snapshot_and_pending_transaction_stop_preparation(self):

@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       month:
-        description: "NZ archive month (01-12)"
+        description: "Archive month (01-12 in the baseline timezone)"
         required: true
         type: string
 

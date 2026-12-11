@@ -128,11 +128,12 @@ still enabled; no production cutover has occurred.
    test the current private `runtime-data` snapshot. This reads the tracked
    legacy CSV and the generation state into a temporary directory, groups
    the saved rows into `five_minute/prices/<coin>/<year>/<month>.csv` using
-   Auckland calendar months, and verifies all copied rows and hashes. It
+   UTC calendar months, and verifies all copied rows and hashes. It
    also rebuilds one of the largest partitions from the original CSV and
    compares every byte. The run summary reports the source commit, counts
-   and restore proof. Rehearsal publishes no runtime data.
-2. Stop and drain the legacy schedule. Rehearse the final snapshot if the
+   and restore proof, including the partition timezone. Rehearsal publishes no runtime data.
+2. Once the replacement collector is ready to take over, stop and drain the
+   legacy schedule. Rehearse the final snapshot if the
    source changed. Select `migrate`, leave `partition` blank, and paste the
    final rehearsal's source commit into `source_snapshot` to require that
    exact checkout. The workflow repeats all checks. It stops before
