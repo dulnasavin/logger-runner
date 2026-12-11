@@ -31,6 +31,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Load pinned private runner support
+        uses: ./.github/actions/runner-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+
       - name: Check protected collection mode
         id: mode
         run: |
@@ -64,6 +69,11 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+
+      - name: Load pinned private runner support
+        uses: ./.github/actions/runner-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
 
       - name: Select pinned private source
         id: release

@@ -94,6 +94,11 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Load pinned private runner support
+        uses: ./.github/actions/runner-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+
       - name: Verify immutable slot and lane assignment
         env:
           PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
@@ -165,6 +170,11 @@ jobs:
       # ======================================================================
       # SECTION 02 - IDENTIFY THIS EXACT PRODUCTION RUN
       # ======================================================================
+      - name: Load pinned private runner support
+        uses: ./.github/actions/runner-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+
       - name: "02.1 Display production run identity"
         id: stage_02_1_display_production_run_identity
         run: |
