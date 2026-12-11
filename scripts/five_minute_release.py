@@ -17,15 +17,22 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def archive_month(manifest):
+    months = [manifest[key] for key in ("month_utc", "month_nz") if key in manifest]
+    if len(months) != 1 or not isinstance(months[0], str) or not MONTH.fullmatch(months[0]):
+        raise ValueError("Invalid monthly archive month")
+    return months[0]
+
+
 def expected(archive):
     manifest = json.loads((archive / "manifest.json").read_text())
     if (manifest.get("version") != 1 or not isinstance(manifest.get("generation"), int)
-            or manifest["generation"] < 1 or not MONTH.fullmatch(manifest.get("month_nz", ""))
+            or manifest["generation"] < 1
             or manifest.get("status") not in ("PARTIAL", "V2_COVERAGE_COMPLETE_PENDING_SOURCE_COMPARISON",
                                                "BASELINE_ONLY_UNAUDITED")
             or not isinstance(manifest.get("assets"), dict) or len(manifest["assets"]) != 102):
         raise ValueError("Invalid monthly archive manifest or roster size")
-    year, month = manifest["month_nz"].split("-")
+    year, month = archive_month(manifest).split("-")
     result = {"manifest.json": digest(archive / "manifest.json")}
     for relative, proof in manifest["assets"].items():
         parts = Path(relative).parts
@@ -46,7 +53,7 @@ def stage(archive, destination):
     if destination.exists():
         raise ValueError("Staging destination already exists")
     manifest, proofs = expected(archive)
-    year, month = manifest["month_nz"].split("-")
+    year, month = archive_month(manifest).split("-")
     for asset, sha in proofs.items():
         source = (archive / "manifest.json" if asset == "manifest.json"
                   else archive / asset.split("-")[0] / year / (month + ".csv"))
@@ -80,7 +87,7 @@ def main():
     args = parser.parse_args()
     if args.command == "metadata":
         manifest, proofs = expected(args.archive)
-        print(json.dumps({"month": manifest["month_nz"], "generation": manifest["generation"],
+        print(json.dumps({"month": archive_month(manifest), "generation": manifest["generation"],
                           "status": manifest["status"], "manifest_sha256": proofs["manifest.json"]}))
     elif args.directory is None:
         parser.error("stage and verify require --directory")

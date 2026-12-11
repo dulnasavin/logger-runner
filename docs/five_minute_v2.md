@@ -72,9 +72,7 @@ still enabled; no production cutover has occurred.
 1. Merge and pin the tested private source commit in the protected public
    release manifest. Keep the protected collection mode at `legacy` until
    cutover; v2 dispatches will fail closed meanwhile.
-2. Rehearse migration on a frozen copy while legacy collection continues.
-   Verify every original row, source hash, partition hash and generation.
-   Keep price_log.csv and csv_state.json.
+2. Follow the migration rehearsal below. Keep `price_log.csv` and `csv_state.json`.
 3. Run manual dispatcher tests on a disposable dataset for each lane,
    partial 99/102, whole-slot failure, duplicate, stale quote, concurrent push,
    and damaged partition. Inject delayed and stale GitHub run listings; verify
@@ -122,6 +120,38 @@ still enabled; no production cutover has occurred.
     `first_slot_utc`, and enable the prepared dispatcher cron. A direct call
     to old Main or an unclaimed collector will then fail closed. Never switch
     the mode while an old Main run is still active.
+
+## One-time baseline migration
+
+1. On public `main`, open **Crypto Logger | Migrate or restore baseline partitions**
+   and select `rehearse`. Leave `partition` and `source_snapshot` blank to
+   test the current private `runtime-data` snapshot. This reads the tracked
+   legacy CSV and the generation state into a temporary directory, groups
+   the saved rows into `five_minute/prices/<coin>/<year>/<month>.csv` using
+   UTC calendar months, and verifies all copied rows and hashes. It
+   also rebuilds one of the largest partitions from the original CSV and
+   compares every byte. The run summary reports the source commit, counts
+   and restore proof, including the partition timezone. Rehearsal publishes no runtime data.
+2. Once the replacement collector is ready to take over, stop and drain the
+   legacy schedule. Rehearse the final snapshot if the
+   source changed. Select `migrate`, leave `partition` blank, and paste the
+   final rehearsal's source commit into `source_snapshot` to require that
+   exact checkout. The workflow repeats all checks. It stops before
+   publishing if the source CSV or state changes during the run, a pending
+   CSV transaction appears, or a partial target already exists. The price
+   files, history seed and manifest publish in one Git commit. Keep the
+   commit and frozen source recorded in the run summary.
+3. If publication was interrupted, rerun `migrate`. An existing verifiable
+   baseline is checked and reported without creating another commit. If any
+   indexed partition is missing or damaged, select `restore` and supply its
+   path relative to `five_minute`, such as `prices/BTC/2026/12.csv`. The
+   manifest identifies the frozen source commit. Keep `csv_state.json` for
+   restore and the v2 writer.
+4. The dataset contains the saved legacy rows and preserves their recorded
+   timestamps. Treat any missing slots as gaps. The migration marker freezes
+   legacy writes. Switch to the v2 schedule as a separate step and keep the
+   original CSV until recovery from an independently retained copy and live
+   v2 writes have been verified.
 
 ## Failure and recovery
 

@@ -7,7 +7,7 @@ from five_minute_release import digest, expected, stage, verify
 
 
 class ReleaseTests(unittest.TestCase):
-    def archive(self, root):
+    def archive(self, root, month_key="month_nz"):
         archive = root / "archive"
         assets = {}
         for n in range(102):
@@ -17,13 +17,13 @@ class ReleaseTests(unittest.TestCase):
             path.write_text("timestamp_nz,symbol\n")
             assets[f"{symbol}/2026/11.csv"] = {"rows": 0, "sha256": digest(path)}
         (archive / "manifest.json").write_text(json.dumps({"version": 1, "generation": 1,
-            "month_nz": "2026-11", "status": "PARTIAL", "assets": assets}))
+            month_key: "2026-11", "status": "PARTIAL", "assets": assets}))
         return archive
 
     def test_stage_and_verify_detect_corrupt_and_missing_asset(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            archive = self.archive(root)
+            archive = self.archive(root, month_key="month_utc")
             staged = root / "staged"
             stage(archive, staged)
             self.assertEqual(len(list(staged.iterdir())), 103)
