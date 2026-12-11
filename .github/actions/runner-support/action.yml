@@ -1,0 +1,21 @@
+name: Load private runner support
+description: Install the reviewed runner scripts and configuration in this job's workspace.
+inputs:
+  token:
+    description: Private code read credential
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        repository: dulnasavin/Repository-name-crypto-tracker-Private-Yes
+        ref: afa48368247656cbd612d98829c5f3f119779cce
+        path: private_runner_support
+        sparse-checkout: runner-support
+        persist-credentials: false
+    - shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE"
+        cp -R private_runner_support/runner-support/{config,scripts} .

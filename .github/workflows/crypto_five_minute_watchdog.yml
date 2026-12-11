@@ -34,6 +34,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Load pinned private runner support
+        uses: ./.github/actions/runner-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+
       - name: Require protected mode and main
         id: mode
         run: |

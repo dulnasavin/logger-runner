@@ -207,6 +207,13 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Load pinned private runner support
+        if: always() && steps.public_source.outcome == 'success'
+        continue-on-error: true
+        uses: ./.github/actions/runner-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+
       - name: Read the protected notification release pin
         if: always() && steps.public_source.outcome == 'success'
         id: release
