@@ -26,3 +26,19 @@ jobs:
             case "$path" in .github/*.yml|.github/*.yaml) ;; *) echo "Unexpected public file: $path"; exit 1 ;; esac
             ruby -rpsych -e 'Psych.parse_stream(File.read(ARGV.fetch(0)))' "$path"
           done < <(git ls-files -z)
+      - name: Verify private checkout wiring without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruby -rpsych - <<'RUBY'
+          action = Psych.safe_load(File.read(".github/actions/runner-support/action.yml"))
+          abort "Missing required checkout input" unless action.dig("inputs", "token", "required") == true
+          steps = action.fetch("runs").fetch("steps")
+          checkouts = steps.select { |step| step.fetch("uses", "").start_with?("actions/checkout@") }
+          abort "Expected one support checkout" unless checkouts.length == 1
+          options = checkouts.first.fetch("with")
+          expected = '$' + '{{ inputs.token }}'
+          abort "Private checkout must receive the input token" unless options["token"] == expected
+          abort "Do not persist checkout credentials" unless options["persist-credentials"] == false
+          abort "Support revision must be pinned" unless /\A[0-9a-f]{40}\z/.match?(options.fetch("ref"))
+          RUBY
