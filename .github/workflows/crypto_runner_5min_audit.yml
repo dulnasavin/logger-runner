@@ -91,7 +91,7 @@ jobs:
           test "$(git -C private_source rev-parse HEAD)" = "${{ steps.release.outputs.private_code_sha }}"
           test "$(git -C private_data branch --show-current)" = "$DATA_BRANCH"
           test -s private_data/five_minute/partition_manifest.json || {
-            echo "::error::Five-minute migration has not been verified; legacy Main remains authoritative."
+            echo "::error::Five-minute migration is unverified. Check the partition manifest and frozen source before auditing."
             exit 1
           }
           script="private_source/Crypto Logger-Private Repo/five_minute_store.py"
