@@ -1,0 +1,171 @@
+name: "Crypto Logger | Five-minute CSV maintenance"
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        required: true
+        default: audit
+        options: [audit, repair, prepare, baseline-audit, baseline-repair]
+      month:
+        description: UTC month YYYY-MM (omit for baseline operations)
+        type: string
+        required: false
+  workflow_run:
+    workflows: ["Crypto Logger | Ordered receipt writer"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '23 2 25-31 * *'
+
+permissions:
+  contents: read
+concurrency:
+  group: crypto-five-minute-ready-writer
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  maintenance:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled' &&
+        (github.event_name == 'schedule' ||
+         (github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.path == '.github/workflows/crypto_runner_5min_writer.yml'))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
+      OP: ${{ inputs.operation || (github.event_name == 'schedule' && 'prepare' || 'sync') }}
+      MONTH: ${{ inputs.month }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/runner-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+      - name: Validate pin and scope
+        id: release
+        run: |
+          set -euo pipefail
+          python scripts/validate_release_manifest.py --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
+          case "$OP" in
+            baseline-audit|baseline-repair) test -z "$MONTH";;
+            prepare|repair|audit|sync)
+              python scripts/verify_collection_mode.py --require v2
+              first=$(jq -er '.first_slot_utc | select(type=="string")' config/five_minute_collection.json)
+              [[ "$first" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z$ ]]
+              if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+                MONTH=$(date -u -d "$(date -u +%Y-%m-01) +1 month" +%Y-%m)
+              elif [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+                MONTH=$(date -u +%Y-%m)
+              fi
+              [[ "$MONTH" =~ ^20[0-9]{2}-(0[1-9]|1[0-2])$ ]]
+              echo "MONTH=$MONTH" >> "$GITHUB_ENV"
+              echo "FIRST=$first" >> "$GITHUB_ENV";;
+            *) exit 1;;
+          esac
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          ref: ${{ steps.release.outputs.private_code_sha }}
+          path: private_source
+          persist-credentials: false
+      - name: Load frozen migration files for baseline operations
+        if: startsWith(env.OP, 'baseline-')
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          ref: ec611504d9e3dd242a82590b3aa9b9994f44cda8
+          path: frozen
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          ref: runtime-data
+          path: private_data
+          persist-credentials: false
+      - name: Validate and replay against latest private snapshot
+        env:
+          PIN: ${{ steps.release.outputs.private_code_sha }}
+          WRITE_TOKEN: ${{ (env.OP != 'audit' && env.OP != 'baseline-audit') && secrets.PRIVATE_DATA_WRITE_TOKEN || '' }}
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$PIN"
+          script="private_source/Crypto Logger-Private Repo/five_minute_maintenance.py"
+          test -s "$script" || { echo "::error::Release does not yet contain reviewed CSV maintenance. Check the private pin."; exit 1; }
+          test "$(git -C private_data branch --show-current)" = runtime-data
+          if [[ "$OP" == baseline-* ]]; then
+            test "$(git -C frozen rev-parse HEAD)" = ec611504d9e3dd242a82590b3aa9b9994f44cda8
+          fi
+          repo="$GITHUB_WORKSPACE/private_data"
+          git -C "$repo" config user.name github-actions
+          git -C "$repo" config user.email actions@github.com
+          if [[ "$OP" != audit && "$OP" != baseline-audit ]]; then
+            test -n "$WRITE_TOKEN"
+            export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$RUNNER_TEMP/ready-askpass"
+            printf '%s\n' '#!/bin/sh' 'case "$1" in *Username*) echo x-access-token;; *Password*) echo "$WRITE_TOKEN";; *) exit 1;; esac' > "$GIT_ASKPASS"
+            chmod 700 "$GIT_ASKPASS"
+            trap 'rm -f "$GIT_ASKPASS"' EXIT
+          fi
+          for attempt in 1 2 3; do
+            args=()
+            if [[ "$OP" != baseline-* ]]; then
+              prefix="data/ready/5m/${MONTH/-//}"
+              idx="five_minute/ready_index/$MONTH.json"
+              args=(--month "$MONTH" --first-slot "$FIRST")
+              if [[ ! -e "$repo/$idx" && ( "$OP" == prepare || "$OP" == sync ) ]]; then
+                if [[ "$(git -C "$repo" rev-parse --is-shallow-repository)" == true ]]; then
+                  git -C "$repo" fetch --filter=blob:none --unshallow origin runtime-data
+                fi
+                past=$(git -C "$repo" log -1 --format=%H HEAD -- "$prefix" "$idx")
+                if [[ -n "$past" ]]; then args+=(--previously-created); fi
+              fi
+            fi
+            code=0
+            env -u WRITE_TOKEN -u GIT_ASKPASS python "$script" "$OP" "${args[@]}" > "$RUNNER_TEMP/ready-result.json" || code=$?
+            if (( code != 0 && code != 2 )); then
+              echo "::error::No changes published. Check the recovery guide and rerun audit after correcting the source."
+              exit "$code"
+            fi
+            jq -c 'del(.damaged,.differences) + {changed: ((.damaged // .differences) | length)}' "$RUNNER_TEMP/ready-result.json" >> "$GITHUB_STEP_SUMMARY"
+            if (( code != 0 )); then
+              echo "::error::Audit detected differences. Check source health before running repair for the same scope."
+              exit "$code"
+            fi
+            if jq -e '(.pending_receipts // 0) > 0' "$RUNNER_TEMP/ready-result.json" >/dev/null; then
+              echo "::warning::Unapplied receipts remain. Reconcile the ordered writer and repeat the month audit."
+            fi
+            case "$OP" in
+              audit|baseline-audit) exit 0;;
+              baseline-repair) git -C "$repo" add -- five_minute/prices five_minute/history_seed.csv;;
+              *) git -C "$repo" add -- "$prefix" "$idx";;
+            esac
+            if git -C "$repo" diff --cached --quiet; then exit 0; fi
+            git -C "$repo" commit -qm "Verified five-minute CSV $OP $MONTH"
+            commit=$(git -C "$repo" rev-parse HEAD)
+            git -C "$repo" push origin HEAD:runtime-data || echo "Checking remote before retry"
+            for wait_sec in 0 3 9; do
+              sleep "$wait_sec"
+              if git -C "$repo" fetch origin runtime-data; then break; fi
+              if [[ "$wait_sec" == 9 ]]; then
+                echo "::error::Remote status unknown. Check commit $commit before replay."
+                exit 1
+              fi
+            done
+            if git -C "$repo" merge-base --is-ancestor "$commit" FETCH_HEAD; then
+              echo "Verified private commit $commit" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            git -C "$repo" merge-base --is-ancestor "$commit^" FETCH_HEAD
+            git -C "$repo" reset --hard FETCH_HEAD
+          done
+          echo "::error::Three competing updates. Retry after the runtime branch settles."
+          exit 1
