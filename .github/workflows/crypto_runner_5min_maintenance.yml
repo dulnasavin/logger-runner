@@ -11,10 +11,16 @@ on:
         description: UTC month YYYY-MM (omit for baseline operations)
         type: string
         required: false
-  workflow_run:
-    workflows: ["Crypto Logger | Ordered receipt writer"]
-    types: [completed]
-    branches: [main]
+  workflow_call:
+    inputs:
+      after_writer:
+        type: boolean
+        required: true
+    secrets:
+      PRIVATE_CODE_READ_TOKEN:
+        required: true
+      PRIVATE_DATA_WRITE_TOKEN:
+        required: true
   schedule:
     - cron: '23 2 * * *'
     - cron: '17 4 * * 0'
@@ -29,19 +35,17 @@ concurrency:
 
 jobs:
   plan:
+    name: Plan CSV checks
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled' &&
-        (github.event_name == 'schedule' ||
-         (github.event.workflow_run.conclusion == 'success' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.path == '.github/workflows/crypto_runner_5min_writer.yml'))))
+      ((github.event_name == 'workflow_dispatch' && !inputs.after_writer) ||
+       vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     env:
+      AFTER_WRITER: ${{ inputs.after_writer }}
       REQUEST: ${{ inputs.operation }}
       TARGET: ${{ inputs.month }}
       CRON: ${{ github.event.schedule }}
@@ -50,7 +54,7 @@ jobs:
         if: >-
           contains(fromJSON('["daily-recover","weekly-maintain"]'), inputs.operation) ||
           github.event.schedule == '23 2 * * *' || github.event.schedule == '17 4 * * 0'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: dulnasavin/Repository-name-crypto-tracker-Private-Yes
           ref: runtime-data
@@ -68,7 +72,7 @@ jobs:
           op, month = env["REQUEST"], env["TARGET"]
           today = dt.datetime.now(dt.timezone.utc).date()
           current = today.strftime("%Y-%m")
-          if env["GITHUB_EVENT_NAME"] == "workflow_run":
+          if env.get("AFTER_WRITER") == "true":
               op, month = "sync", current
           elif env["GITHUB_EVENT_NAME"] == "schedule":
               op = {"23 2 * * *":"daily-recover", "17 4 * * 0":"weekly-maintain",
@@ -97,6 +101,7 @@ jobs:
           PY
 
   maintenance:
+    name: Process CSV scope
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -109,12 +114,12 @@ jobs:
       OP: ${{ matrix.op }}
       MONTH: ${{ matrix.month }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - uses: ./.github/actions/runner-support
         with:
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
       - name: Validate pin and scope
         id: release
         run: |
@@ -140,23 +145,22 @@ jobs:
               echo "edges<<END" >> "$GITHUB_OUTPUT"
               cat "$GITHUB_OUTPUT.edge" >> "$GITHUB_OUTPUT"
               echo "END" >> "$GITHUB_OUTPUT"
-              echo "MONTH=$MONTH" >> "$GITHUB_ENV"
-              echo "FIRST=$first" >> "$GITHUB_ENV";;
+              echo "first_slot=$first" >> "$GITHUB_OUTPUT";;
             *) exit 1;;
           esac
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.PRIVATE_REPOSITORY }}
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           ref: ${{ steps.release.outputs.private_code_sha }}
           path: private_source
           persist-credentials: false
       - name: Load frozen migration files for baseline operations
         if: startsWith(env.OP, 'baseline-')
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.PRIVATE_REPOSITORY }}
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           ref: ec611504d9e3dd242a82590b3aa9b9994f44cda8
           path: frozen
           sparse-checkout: |
@@ -165,10 +169,10 @@ jobs:
             /five_minute/partition_manifest.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.PRIVATE_REPOSITORY }}
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           ref: runtime-data
           path: private_data
           sparse-checkout: |
@@ -181,6 +185,7 @@ jobs:
           persist-credentials: false
       - name: Validate and replay against latest private snapshot
         env:
+          FIRST: ${{ steps.release.outputs.first_slot }}
           PIN: ${{ steps.release.outputs.private_code_sha }}
           ALLOW_MINUTE_REPAIR: ${{ vars.FIVE_MINUTE_PROXY_REPAIR }}
           HISTORY_STORAGE_TOKEN: ${{ (env.OP == 'sync' || env.OP == 'repair' || env.OP == 'prepare') && secrets.PRIVATE_CODE_READ_TOKEN || '' }}
