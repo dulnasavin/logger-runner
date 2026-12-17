@@ -54,7 +54,9 @@ jobs:
           set -euo pipefail
           python scripts/validate_release_manifest.py --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
           case "$OP" in
-            baseline-audit|baseline-repair) test -z "$MONTH";;
+            baseline-audit|baseline-repair)
+              test -z "$MONTH"
+              printf '%s\n' 'paths<<ENDPATHS' '/five_minute/prices/' '/five_minute/history_seed.csv' 'ENDPATHS' >> "$GITHUB_OUTPUT";;
             prepare|repair|audit|sync)
               python scripts/verify_collection_mode.py --require v2
               first=$(jq -er '.first_slot_utc | select(type=="string")' config/five_minute_collection.json)
@@ -65,6 +67,10 @@ jobs:
                 MONTH=$(date -u +%Y-%m)
               fi
               [[ "$MONTH" =~ ^20[0-9]{2}-(0[1-9]|1[0-2])$ ]]
+              dir="${MONTH/-//}"
+              printf '%s\n' 'paths<<ENDPATHS' "/five_minute/prices/*/$dir.csv" \
+                "/five_minute/ledger/$dir/" "/five_minute/inbox/$dir/" \
+                "/five_minute/ready_index/$MONTH.json" "/data/ready/5m/$dir/" 'ENDPATHS' >> "$GITHUB_OUTPUT"
               echo "MONTH=$MONTH" >> "$GITHUB_ENV"
               echo "FIRST=$first" >> "$GITHUB_ENV";;
             *) exit 1;;
@@ -84,6 +90,11 @@ jobs:
           token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
           ref: ec611504d9e3dd242a82590b3aa9b9994f44cda8
           path: frozen
+          sparse-checkout: |
+            /five_minute/prices/
+            /five_minute/history_seed.csv
+            /five_minute/partition_manifest.json
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -91,6 +102,12 @@ jobs:
           token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
           ref: runtime-data
           path: private_data
+          sparse-checkout: |
+            /csv_state.json
+            /.price_log.csv.transaction.json
+            /five_minute/partition_manifest.json
+            ${{ steps.release.outputs.paths }}
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Validate and replay against latest private snapshot
         env:
@@ -145,10 +162,12 @@ jobs:
             fi
             case "$OP" in
               audit|baseline-audit) exit 0;;
-              baseline-repair) git -C "$repo" add -- five_minute/prices five_minute/history_seed.csv;;
-              *) git -C "$repo" add -- "$prefix" "$idx";;
+              baseline-repair) git -C "$repo" add --sparse -- five_minute/prices five_minute/history_seed.csv;;
+              *) git -C "$repo" add --sparse -- "$prefix" "$idx";;
             esac
             if git -C "$repo" diff --cached --quiet; then exit 0; fi
+            git -C "$repo" diff --cached --name-only --diff-filter=DTUXB > "$RUNNER_TEMP/unexpected"
+            test ! -s "$RUNNER_TEMP/unexpected" || { echo "::error::Unsafe staged path change"; exit 1; }
             git -C "$repo" commit -qm "Verified five-minute CSV $OP $MONTH"
             commit=$(git -C "$repo" rev-parse HEAD)
             git -C "$repo" push origin HEAD:runtime-data || echo "Checking remote before retry"
