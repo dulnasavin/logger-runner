@@ -262,3 +262,14 @@ jobs:
             if git merge-base --is-ancestor "$commit" FETCH_HEAD; then exit 0; fi
           done
           exit 1
+
+  materialize:
+    name: Reconcile current UTC month
+    needs: write
+    if: needs.write.result == 'success' && vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled'
+    uses: ./.github/workflows/crypto_runner_5min_maintenance.yml
+    with:
+      after_writer: true
+    secrets:
+      PRIVATE_CODE_READ_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+      PRIVATE_DATA_WRITE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}

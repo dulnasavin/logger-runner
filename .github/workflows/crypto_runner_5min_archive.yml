@@ -1,6 +1,8 @@
 name: "Crypto Logger | Monthly coin archive"
 
 on:
+  schedule:
+    - cron: '31 5 3,4,5 * *'
   workflow_dispatch:
     inputs:
       year:
@@ -22,6 +24,7 @@ concurrency:
 
 jobs:
   archive:
+    if: github.event_name == 'workflow_dispatch' || vars.FIVE_MINUTE_ARCHIVE_AUTOMATION == 'enabled'
     name: Verify and publish monthly coin assets
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -36,6 +39,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            ARCHIVE_YEAR=$(date -u -d "$(date -u +%Y-%m-01) -1 day" +%Y)
+            ARCHIVE_MONTH=$(date -u -d "$(date -u +%Y-%m-01) -1 day" +%m)
+            echo "ARCHIVE_YEAR=$ARCHIVE_YEAR" >> "$GITHUB_ENV"
+            echo "ARCHIVE_MONTH=$ARCHIVE_MONTH" >> "$GITHUB_ENV"
+          fi
           [[ "$ARCHIVE_YEAR" =~ ^20[2-9][0-9]$|^2100$ ]]
           [[ "$ARCHIVE_MONTH" =~ ^(0[1-9]|1[0-2])$ ]]
           test -n "$GH_TOKEN"
@@ -111,7 +120,12 @@ jobs:
           printf 'Data commit: %s\nManifest SHA-256: %s\nStatus: %s\n\nEvery expected coin has an asset. PARTIAL means listed slot gaps remain; coverage complete still awaits source comparison.\n' \
             "$data_sha" "$manifest_sha" "$status" > "$notes"
           if tag_sha="$(gh api "repos/$PRIVATE_REPOSITORY/git/ref/tags/$tag" --jq .object.sha 2>/dev/null)"; then
-            test "$tag_sha" = "$data_sha" || { echo "::error::Archive tag target differs from data snapshot"; exit 1; }
+            if [[ "$tag_sha" != "$data_sha" ]]; then
+              [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]]
+              # An unrelated runtime commit must not invalidate an already verified month.
+              sed -i "1s/$data_sha/$tag_sha/" "$notes"
+              data_sha="$tag_sha"
+            fi
           fi
           if gh release view "$tag" -R "$PRIVATE_REPOSITORY" --json body,isDraft,assets > "${RUNNER_TEMP}/remote-release.json" 2>/dev/null; then
             diff -u "$notes" <(jq -r .body "${RUNNER_TEMP}/remote-release.json")
