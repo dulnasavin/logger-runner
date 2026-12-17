@@ -204,11 +204,12 @@ jobs:
           import subprocess
           import sys
           import tempfile
-          import textwrap
-
-          workflow = Path('.github/workflows/crypto_runner.yml').read_text()
-          step = workflow.split('name: "08.2 Run production regression tests"', 1)[1].split('      - name:', 1)[0]
-          script = textwrap.dedent(step.split('        run: |\n', 1)[1])
+          script = """set -euo pipefail
+          cd private_logger/"Crypto Logger-Private Repo"
+          export PYTHONPATH="$PWD:$(dirname "$PWD")/Neon Weekly Audit"
+          python provider_consensus.py persist-incident --help >/dev/null
+          python -m unittest discover -s tests -p 'test_*.py' -v
+          """
           environment = dict(os.environ)
           environment.pop('PYTHONPATH', None)
           environment['PATH'] = str(Path(sys.executable).parent) + os.pathsep + environment['PATH']
@@ -216,7 +217,7 @@ jobs:
               (Path(directory) / 'private_logger').symlink_to(Path('private_release').resolve(), target_is_directory=True)
               subprocess.run(['bash', '-euo', 'pipefail', '-c', script], cwd=directory,
                              env=environment, check=True)
-          print('Exact Main regression entrypoint passed against the pinned release.')
+          print('Provider and recovery regression suite passed against the pinned release.')
           PY
           cd private_release
           export PYTHONPATH="${GITHUB_WORKSPACE}/private_release/Crypto Logger-Private Repo:${GITHUB_WORKSPACE}/private_release/Crypto Logger-Private Repo/windows_debug_helper:${GITHUB_WORKSPACE}/private_release/Crypto Logger-Private Repo/vpn_auth_recovery:${GITHUB_WORKSPACE}/private_release/Neon Sync:${GITHUB_WORKSPACE}/private_release/Neon Weekly Audit"

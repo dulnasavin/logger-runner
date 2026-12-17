@@ -3,9 +3,13 @@ name: "Workflow Failure Alerts"
 on:
   workflow_run:
     workflows:
-      - "Crypto Logger | Main"
-      - "CSV Audit"
-      - "CSV Maintenance"
+      - "5min Crypto Runner"
+      - "Crypto Logger | Three-lane dispatcher"
+      - "Crypto Logger | Ordered receipt writer"
+      - "Crypto Logger | Manual five-minute coverage audit"
+      - "Crypto Logger | Monthly coin archive"
+      - "Crypto Logger | Migrate or restore baseline partitions"
+      - "Crypto Logger | Expected-slot watchdog"
       - "Crypto Logger | Staging"
       - "Workflow Security"
       - "CodeQL Advanced"
@@ -51,12 +55,21 @@ jobs:
             const run = context.payload.workflow_run;
             const {owner, repo} = context.repo;
             const supported = new Set([
-              "CSV Audit", "CSV Maintenance", "Neon Audit | Weekly", "Neon Audit | Daily", "Neon Maintenance",
+              "Neon Audit | Weekly", "Neon Audit | Daily", "Neon Maintenance",
               "Neon Schema | Controlled Migration", "Crypto Logger | Staging", "Workflow Security", "CodeQL Advanced"
             ]);
             const failures = new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure"]);
-            const isMain = run?.path === ".github/workflows/crypto_runner.yml" &&
-              /^Crypto Logger \| Main(?: \| #\d+)?$/.test(run.name);
+            const fiveMinutePaths = new Map([
+              ["5min Crypto Runner", ".github/workflows/crypto_runner_5min.yml"],
+              ["Crypto Logger | Three-lane dispatcher", ".github/workflows/crypto_runner_5min_dispatch.yml"],
+              ["Crypto Logger | Ordered receipt writer", ".github/workflows/crypto_runner_5min_writer.yml"],
+              ["Crypto Logger | Manual five-minute coverage audit", ".github/workflows/crypto_runner_5min_audit.yml"],
+              ["Crypto Logger | Monthly coin archive", ".github/workflows/crypto_runner_5min_archive.yml"],
+              ["Crypto Logger | Migrate or restore baseline partitions", ".github/workflows/crypto_runner_5min_migrate.yml"],
+              ["Crypto Logger | Expected-slot watchdog", ".github/workflows/crypto_runner_5min_watchdog.yml"],
+            ]);
+            const isFiveMinute = run?.head_branch === "main" && fiveMinutePaths.has(run.name) &&
+              fiveMinutePaths.get(run.name) === run.path;
             const isHistory = run?.path === ".github/workflows/binance_history_100.yml" &&
               ["Binance History | 102 Markets", "Market History | 102 Markets"].includes(run.name) &&
               run.event === "workflow_dispatch" && run.head_branch === "main";
@@ -66,7 +79,7 @@ jobs:
               (run?.path === ".github/workflows/kraken_live_102.yml" &&
                 run.name === "Kraken Live | 102 Markets")
             ) && run.event === "workflow_dispatch" && run.head_branch === "main";
-            if (!run || (!supported.has(run.name) && !isMain && !isHistory && !isLive) || !failures.has(run.conclusion) ||
+            if (!run || (!supported.has(run.name) && !isFiveMinute && !isHistory && !isLive) || !failures.has(run.conclusion) ||
                 run.repository?.full_name !== `${owner}/${repo}` ||
                 !Number.isSafeInteger(run.id) || run.id <= 0 ||
                 !Number.isSafeInteger(run.run_attempt) || run.run_attempt <= 0 ||
@@ -87,11 +100,6 @@ jobs:
                   step.name === "Send history batch email" && step.conclusion === "success"))) {
                 core.setOutput("required", "false");
                 core.notice("Detailed history outcome email already acknowledged; skipping duplicate fallback.");
-                return;
-              }
-              if (isMain && run.conclusion === "cancelled" && jobs.length === 0) {
-                core.setOutput("required", "false");
-                core.notice("Unsampled pending Main invocation was canceled; queue health monitors current dispatches.");
                 return;
               }
               const failedJobs = jobs.filter(job => failures.has(job.conclusion)).slice(0, 10);
@@ -128,14 +136,14 @@ jobs:
                 ? "This is the independent history-download fallback. Progress counts are unavailable here; inspect the private release manifests. A run failure does not prove a VPN cause, and partial uploads may already be safely stored."
                 : isLive
                 ? "This is the independent live-collector result. A failed job alone does not establish which closed minutes were stored."
-                : isMain
-                ? "This is the final Main workflow result, including downstream jobs. An earlier in-run provider or failure alert may already have been sent; this message records the completed workflow outcome. A job status alone does not establish which rows were saved or prove a VPN cause."
-                : "This reports only the named workflow. It does not establish that Main, CSV persistence, Neon, or VPN failed.",
+                : isFiveMinute
+                ? "Check the affected UTC slots and writer receipts before retrying."
+                : "This report covers only the named workflow.",
               isHistory
                 ? "History runs are manual. This alert does not automatically restart a batch or download more files."
                 : isLive
                 ? "Live runs are manual at present. This alert does not automatically restart collection or bypass the history gate."
-                : "CSV Audit and Neon Audit have independent cron schedules. A failure in one does not cancel the other's scheduled start. Each retains its own data safety checks.",
+                : "This alert does not restart any workflow.",
               "", "ORIGINAL GITHUB ACTIONS RUN", runUrl
             ].join("\n");
             core.setOutput("required", "true");
