@@ -46,7 +46,7 @@ jobs:
           test "$GITHUB_REF" = "refs/heads/main"
           if python scripts/verify_collection_mode.py --require legacy; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Legacy Main is still authoritative; watchdog is dormant"
+            echo "V2 collection is disabled. No watchdog checks ran."
           else
             python scripts/verify_collection_mode.py --require v2
             echo "enabled=true" >> "$GITHUB_OUTPUT"
