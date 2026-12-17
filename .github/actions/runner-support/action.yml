@@ -7,14 +7,32 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - name: Check private read credential is configured
+      shell: bash
+      env:
+        SOURCE_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$SOURCE_TOKEN" ]]; then
+          echo "::error::No private checkout credential was provided. Check the runner repository Actions secret for private code read access."
+          exit 1
+        fi
+    - name: Check out reviewed private runner support
+      id: support
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       with:
         repository: dulnasavin/Repository-name-crypto-tracker-Private-Yes
         ref: 1255adce877b0f08eea23c672323f4d5a86f779c
         path: private_runner_support
         sparse-checkout: runner-support
         persist-credentials: false
-    - shell: bash
+    - name: Explain private checkout failure
+      if: failure() && steps.support.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::error::Private checkout failed. Verify the repository, pinned revision and Actions credential access to private contents. A 404 can also mean the credential lacks access."
+    - name: Load pinned configuration and scripts
+      shell: bash
       run: |
         set -euo pipefail
         cd "$GITHUB_WORKSPACE"
