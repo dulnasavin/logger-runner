@@ -182,7 +182,8 @@ jobs:
       - name: Validate and replay against latest private snapshot
         env:
           PIN: ${{ steps.release.outputs.private_code_sha }}
-          HISTORY_STORAGE_TOKEN: ${{ vars.FIVE_MINUTE_PROXY_REPAIR == 'enabled' && (env.OP == 'sync' || env.OP == 'repair' || env.OP == 'prepare') && secrets.PRIVATE_CODE_READ_TOKEN || '' }}
+          ALLOW_MINUTE_REPAIR: ${{ vars.FIVE_MINUTE_PROXY_REPAIR }}
+          HISTORY_STORAGE_TOKEN: ${{ (env.OP == 'sync' || env.OP == 'repair' || env.OP == 'prepare') && secrets.PRIVATE_CODE_READ_TOKEN || '' }}
           WRITE_TOKEN: ${{ (env.OP != 'audit' && env.OP != 'baseline-audit') && secrets.PRIVATE_DATA_WRITE_TOKEN || '' }}
         run: |
           set -euo pipefail
@@ -254,6 +255,14 @@ jobs:
               baseline-repair) git -C "$repo" add --sparse -- five_minute/prices five_minute/history_seed.csv;;
               *)
                 git -C "$repo" add --sparse -- "$prefix" "$idx" "five_minute/ready_registry/$MONTH.json"
+                # Stage only newly recovered immutable evidence from the selected month.
+                for scope in "five_minute/inbox/${MONTH/-//}" "five_minute/ledger/${MONTH/-//}"; do
+                  git -C "$repo" ls-files --others --exclude-standard -z -- "$scope" > "$RUNNER_TEMP/restored"
+                  while IFS= read -r -d '' path; do
+                    [[ "$path" == "$scope/"*.json ]]
+                    git -C "$repo" add --sparse -- "$path"
+                  done < "$RUNNER_TEMP/restored"
+                done
                 if [[ -d "$repo/five_minute/recovery/$MONTH" ]]; then
                   git -C "$repo" add --sparse -- "five_minute/recovery/$MONTH"
                 fi;;
