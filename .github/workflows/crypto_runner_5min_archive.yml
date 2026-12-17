@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       year:
-        description: "NZ archive year"
+        description: "Archive year in the baseline timezone"
         required: true
         type: string
       month:
