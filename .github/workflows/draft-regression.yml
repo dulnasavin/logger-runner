@@ -42,3 +42,39 @@ jobs:
           abort "Do not persist checkout credentials" unless options["persist-credentials"] == false
           abort "Support revision must be pinned" unless /\A[0-9a-f]{40}\z/.match?(options.fetch("ref"))
           RUBY
+      - name: Check schedule gates and read-only access without production secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruby -rpsych - <<'RUBY'
+          load_flow = lambda { |name| Psych.safe_load(File.read(".github/workflows/crypto_runner_5min_#{name}.yml")) }
+          scheduled = lambda do |flow|
+            triggers = flow["on"] || flow.fetch(true)
+            triggers.fetch("schedule").map { |entry| entry.fetch("cron") }.sort
+          end
+          maintenance = load_flow.call("maintenance")
+          archive = load_flow.call("archive")
+          writer = load_flow.call("writer")
+          abort "Unexpected CSV schedule" unless scheduled.call(maintenance) == ["23 2 * * *", "17 4 * * 0", "41 1 25-31 * *"].sort
+          abort "Unexpected closeout schedule" unless scheduled.call(archive) == ["31 5 3,4,5 * *"]
+          [maintenance, archive, writer].each do |flow|
+            abort "Require read-only workflow token" unless flow["permissions"] == {"contents"=>"read"}
+            abort "Unreviewed job permission override" if flow["jobs"].values.any? { |job| job.key?("permissions") }
+          end
+          gate = "vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled'"
+          plan = maintenance.fetch("jobs").fetch("plan")
+          abort "Missing maintenance gate" unless plan.fetch("if").include?(gate) && plan["if"].include?("refs/heads/main")
+          abort "Missing writer gate" unless writer.dig("jobs","materialize","if").include?(gate)
+          abort "Missing archive gate" unless archive.dig("jobs","archive","if").include?("vars.FIVE_MINUTE_ARCHIVE_AUTOMATION == 'enabled'")
+          steps = maintenance.dig("jobs","maintenance","steps")
+          (plan.fetch("steps") + steps).each do |step|
+            next unless step.fetch("uses","").start_with?("actions/checkout@")
+            options = step.fetch("with")
+            abort "Persisted checkout token" unless options["persist-credentials"] == false
+            next unless options.key?("repository")
+            abort "Private checkout must use read credentials" unless options["token"] == '$' + '{{ secrets.PRIVATE_CODE_READ_TOKEN }}'
+          end
+          write = steps.filter_map { |s| s.dig("env","WRITE_TOKEN") }
+          expected = '$' + "{{ (env.OP != 'audit' && env.OP != 'baseline-audit') && secrets.PRIVATE_DATA_WRITE_TOKEN || '' }}"
+          abort "Audit cannot receive write credentials" unless write == [expected]
+          RUBY
