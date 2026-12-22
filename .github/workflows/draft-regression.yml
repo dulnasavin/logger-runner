@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           ruby -rpsych - <<'RUBY'
-          flow = Psych.safe_load(File.read(".github/workflows/crypto_runner_5min.yml"))
+          flow = Psych.safe_load(File.read(".github/workflows/crypto_runner_5min.yml"), aliases: true)
           jobs = flow.fetch("jobs")
           owners = jobs.select do |_name, job|
             job.fetch("steps").any? { |step| step.fetch("run", "").include?("gh workflow run crypto_runner_5min_writer.yml") }
