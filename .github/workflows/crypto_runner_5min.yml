@@ -24,7 +24,6 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 env:
   PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
@@ -133,6 +132,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: write # Dispatch the ordered writer after receipt verification.
     env:
       PRIVATE_CODE_SHA: ${{ needs.validate-invocation.outputs.private_code_sha }}
       FIVE_MINUTE_LANE: ${{ inputs.lane }}

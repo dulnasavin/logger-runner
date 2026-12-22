@@ -78,3 +78,18 @@ jobs:
           expected = '$' + "{{ (env.OP != 'audit' && env.OP != 'baseline-audit') && secrets.PRIVATE_DATA_WRITE_TOKEN || '' }}"
           abort "Audit cannot receive write credentials" unless write == [expected]
           RUBY
+      - name: Check collector writer dispatch permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruby -rpsych - <<'RUBY'
+          flow = Psych.safe_load(File.read(".github/workflows/crypto_runner_5min.yml"))
+          jobs = flow.fetch("jobs")
+          owners = jobs.select do |_name, job|
+            job.fetch("steps").any? { |step| step.fetch("run", "").include?("gh workflow run crypto_runner_5min_writer.yml") }
+          end.keys
+          abort "Expected collector to dispatch the writer" unless owners == ["run-logger"]
+          abort "Workflow defaults must remain read-only" unless flow["permissions"] == {"contents" => "read"}
+          write_jobs = jobs.select { |_name, job| job.dig("permissions", "actions") == "write" }.keys
+          abort "Only the writer dispatch job needs Actions write" unless write_jobs == owners
+          RUBY
