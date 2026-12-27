@@ -1,7 +1,6 @@
 name: V2 isolated dispatch rehearsal
 on:
-  push:
-    branches: [rehearsal/v2-20261227]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
