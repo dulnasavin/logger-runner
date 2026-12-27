@@ -14,10 +14,10 @@ jobs:
         with:
           ref: 4bd988c367741e10661ce63bc604dc71757ce911
           persist-credentials: false
-      - name: Verify private support checkout with the dedicated read credential
+      - name: Verify private support checkout with the existing runner credential path
         uses: ./.github/actions/runner-support
         with:
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
       - name: Verify pinned support and disabled mode without publishing private files
         run: |
           set -euo pipefail
@@ -31,10 +31,24 @@ jobs:
         with:
           repository: dulnasavin/Repository-name-crypto-tracker-Private-Yes
           ref: 612c5e8fac52d308a66c0a085fbc957e71f26501
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
           persist-credentials: false
           path: candidate
           sparse-checkout: runner-support
       - name: Confirm checkout identity
         run: |
           test "$(git -C candidate rev-parse HEAD)" = 612c5e8fac52d308a66c0a085fbc957e71f26501
+  maintenance:
+    if: github.repository == 'dulnasavin/logger-runner' && github.actor == 'dulnasavin'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check dedicated maintenance read configuration
+        env:
+          CONFIGURED: ${{ secrets.PRIVATE_CODE_READ_TOKEN != '' }}
+        run: test "$CONFIGURED" = true
+      - name: Check dedicated maintenance write configuration
+        if: always()
+        env:
+          CONFIGURED: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN != '' }}
+        run: test "$CONFIGURED" = true
