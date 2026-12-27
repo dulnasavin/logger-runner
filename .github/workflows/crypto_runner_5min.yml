@@ -107,6 +107,11 @@ jobs:
         run: |
           set -euo pipefail
           python scripts/verify_collection_mode.py --require v2
+          # Do not claim or collect slots from the intentional shutdown.
+          jq -e --arg slot "$SLOT_UTC" '(.first_slot_utc | fromdateiso8601) <= ($slot | fromdateiso8601)' config/five_minute_collection.json >/dev/null || {
+            echo "::error::Slot is invalid or earlier than the protected V2 start."
+            exit 1
+          }
           test -n "$PRIVATE_DATA_TOKEN"
           python scripts/crypto_runner_5min_lane_lease.py verify
           path="$(python scripts/crypto_runner_5min_handoff.py path --slot "$SLOT_UTC")"

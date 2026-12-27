@@ -117,6 +117,8 @@ jobs:
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
+          python scripts/verify_collection_mode.py --require v2
+          first_slot="$(jq -er '.first_slot_utc' config/five_minute_collection.json)"
           SCRIPT="$GITHUB_WORKSPACE/private_source/Crypto Logger-Private Repo/five_minute_store.py"
           test -s "$SCRIPT"
           ASKPASS="${RUNNER_TEMP}/five-minute-writer-askpass"
@@ -176,7 +178,13 @@ jobs:
               fi
             fi
             args=()
-            for file in "${paths[@]}"; do args+=(--receipt "$file"); done
+            for file in "${paths[@]}"; do
+              jq -e --arg first "$first_slot" '(.slot_utc | fromdateiso8601) >= ($first | fromdateiso8601)' "$file" >/dev/null || {
+                echo "::error::Receipt slot is invalid or earlier than the protected V2 start."
+                exit 1
+              }
+              args+=(--receipt "$file")
+            done
             python "$SCRIPT" apply --root five_minute --state csv_state.json "${args[@]}"
             git add -- five_minute provider_incident_state.json
             changed="$(git diff --cached --name-only)"

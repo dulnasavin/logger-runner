@@ -54,6 +54,11 @@ jobs:
             --slot "$SLOT_UTC" --trigger-unix "$TRIGGER_UNIX")"
           echo "SLOT_UTC=$slot" >> "$GITHUB_ENV"
           SLOT_UTC="$slot"
+          # Do not claim or collect slots from the intentional shutdown.
+          jq -e --arg slot "$SLOT_UTC" '(.first_slot_utc | fromdateiso8601) <= ($slot | fromdateiso8601)' config/five_minute_collection.json >/dev/null || {
+            echo "::error::Slot is invalid or earlier than the protected V2 start."
+            exit 1
+          }
           seconds="$(python scripts/crypto_runner_5min_handoff.py wait --slot "$SLOT_UTC")"
           echo "Handoff opens 10 seconds before $SLOT_UTC; waiting $seconds seconds"
           sleep "$seconds"
