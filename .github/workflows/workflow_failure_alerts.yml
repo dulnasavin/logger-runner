@@ -7,6 +7,7 @@ on:
       - "Crypto Logger | Three-lane dispatcher"
       - "Crypto Logger | Ordered receipt writer"
       - "Crypto Logger | Five-minute CSV maintenance"
+      - "Crypto Logger | Five-minute gap audit"
       - "Crypto Logger | Manual five-minute coverage audit"
       - "Crypto Logger | Monthly coin archive"
       - "Crypto Logger | Migrate or restore baseline partitions"

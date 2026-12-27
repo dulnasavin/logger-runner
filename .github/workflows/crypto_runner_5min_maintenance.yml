@@ -11,16 +11,10 @@ on:
         description: UTC month YYYY-MM (omit for baseline operations)
         type: string
         required: false
-  workflow_call:
-    inputs:
-      after_writer:
-        type: boolean
-        required: true
-    secrets:
-      PRIVATE_CODE_READ_TOKEN:
-        required: true
-      PRIVATE_DATA_WRITE_TOKEN:
-        required: true
+  workflow_run:
+    workflows: ["Crypto Logger | Ordered receipt writer"]
+    branches: [main]
+    types: [completed]
   schedule:
     - cron: '23 2 * * *'
     - cron: '17 4 * * 0'
@@ -38,14 +32,18 @@ jobs:
     name: Plan CSV checks
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'workflow_dispatch' && !inputs.after_writer) ||
-       vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled')
+      (github.event_name == 'workflow_dispatch' ||
+       (vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled' &&
+        (github.event_name != 'workflow_run' ||
+         (github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.head_branch == 'main'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     env:
-      AFTER_WRITER: ${{ inputs.after_writer }}
+      AFTER_WRITER: ${{ github.event_name == 'workflow_run' }}
       REQUEST: ${{ inputs.operation }}
       TARGET: ${{ inputs.month }}
       CRON: ${{ github.event.schedule }}
@@ -187,8 +185,7 @@ jobs:
         env:
           FIRST: ${{ steps.release.outputs.first_slot }}
           PIN: ${{ steps.release.outputs.private_code_sha }}
-          ALLOW_MINUTE_REPAIR: ${{ vars.FIVE_MINUTE_PROXY_REPAIR }}
-          HISTORY_STORAGE_TOKEN: ${{ (env.OP == 'sync' || env.OP == 'repair' || env.OP == 'prepare') && secrets.PRIVATE_CODE_READ_TOKEN || '' }}
+          HISTORY_STORAGE_TOKEN: ${{ (env.OP == 'repair' || env.OP == 'prepare') && secrets.PRIVATE_CODE_READ_TOKEN || '' }}
           WRITE_TOKEN: ${{ (env.OP != 'audit' && env.OP != 'baseline-audit') && secrets.PRIVATE_DATA_WRITE_TOKEN || '' }}
         run: |
           set -euo pipefail

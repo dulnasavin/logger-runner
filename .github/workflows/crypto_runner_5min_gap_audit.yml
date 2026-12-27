@@ -1,0 +1,128 @@
+name: "Crypto Logger | Five-minute gap audit"
+on:
+  workflow_run:
+    workflows: ["Crypto Logger | Ordered receipt writer"]
+    branches: [main]
+    types: [completed]
+  schedule:
+    - cron: '37 * * * *'
+    - cron: '11 3 * * *'
+  workflow_dispatch:
+    inputs:
+      scope:
+        type: choice
+        required: true
+        options: [quick, hourly, daily]
+
+permissions:
+  contents: read
+concurrency:
+  group: five-minute-gap-audit
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  register:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.FIVE_MINUTE_AUDIT_AUTOMATION == 'enabled' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
+      SCOPE: ${{ github.event_name == 'workflow_run' && 'quick' || github.event.schedule == '11 3 * * *' && 'daily' || inputs.scope || 'hourly' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/runner-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+      - name: Verify protected mode and release
+        id: release
+        run: |
+          set -euo pipefail
+          python scripts/verify_collection_mode.py --require v2
+          python scripts/validate_release_manifest.py --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
+          echo "first=$(jq -er .first_slot_utc config/five_minute_collection.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: ${{ steps.release.outputs.private_code_sha }}
+          path: private_source
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: runtime-data
+          path: private_data
+          sparse-checkout: |
+            /csv_state.json
+            /.price_log.csv.transaction.json
+            /five_minute/partition_manifest.json
+            /five_minute/audit/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Compare runner UTC against GitHub server time
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          server=$(gh api --include "repos/$GITHUB_REPOSITORY" | awk 'tolower($1)=="date:" {sub(/^[^ ]+ /,""); sub(/\r$/,""); print}' )
+          test -n "$server"
+          skew=$(( $(date -u +%s) - $(date -ud "$server" +%s) ))
+          if (( skew < -60 || skew > 60 )); then
+            echo "::error::Clock differs from GitHub by over a minute. No audit published."
+            exit 1
+          fi
+      - name: Check committed receipts and publish only gap records
+        env:
+          PIN: ${{ steps.release.outputs.private_code_sha }}
+          FIRST: ${{ steps.release.outputs.first }}
+          READ_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          WRITE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$PIN"
+          test "$(git -C private_data branch --show-current)" = runtime-data
+          script="private_source/Crypto Logger-Private Repo/five_minute_audit.py"
+          umask 077
+          export GIT_ASKPASS="$RUNNER_TEMP/audit-askpass"
+          trap 'rm -f "$GIT_ASKPASS"' EXIT
+          printf '%s\n' '#!/bin/sh' 'case "$1" in *Username*) echo x-access-token;; *Password*) echo "$ACCESS";; *) exit 1;; esac' > "$GIT_ASKPASS"
+          chmod 700 "$GIT_ASKPASS"
+          export ACCESS="$READ_TOKEN"
+          audit() { env -u WRITE_TOKEN -u READ_TOKEN -u ACCESS -u GIT_ASKPASS python "$script" "$SCOPE" --first "$FIRST" --now "$now" "$@"; }
+          for attempt in 1 2 3; do
+            now=$(date -u +%FT%TZ)
+            git -C private_data fetch --quiet origin runtime-data
+            git -C private_data reset --quiet --hard FETCH_HEAD
+            audit --paths | git -C private_data sparse-checkout set --no-cone --stdin
+            audit > "$RUNNER_TEMP/counts"
+            cat "$RUNNER_TEMP/counts" >> "$GITHUB_STEP_SUMMARY"
+            if [[ ! -d private_data/five_minute/audit ]]; then exit 0; fi
+            git -C private_data add --sparse -- five_minute/audit
+            if git -C private_data diff --cached --quiet; then break; fi
+            git -C private_data diff --cached --name-only > "$RUNNER_TEMP/paths"
+            if grep -Evq '^five_minute/audit/(cursor|[0-9]{4}-[0-9]{2}-[0-9]{2})\.json$' "$RUNNER_TEMP/paths"; then exit 1; fi
+            test -z "$(git -C private_data diff --cached --name-only --diff-filter=DTUXB)"
+            test -n "$WRITE_TOKEN" || { echo "::error::Audit computed but changes not published"; exit 1; }
+            git -C private_data -c user.name=github-actions -c user.email=actions@github.com commit -qm "Record verified five-minute coverage"
+            commit=$(git -C private_data rev-parse HEAD)
+            ACCESS="$WRITE_TOKEN" git -C private_data push --quiet origin HEAD:runtime-data || echo 'Verifying remote before retry'
+            git -C private_data fetch --quiet origin runtime-data
+            if git -C private_data merge-base --is-ancestor "$commit" FETCH_HEAD; then break; fi
+            if [[ "$attempt" == 3 ]]; then echo "::error::Unconfirmed audit publication"; exit 1; fi
+            sleep "$((attempt * 3))"
+          done
+          if jq -e '.newly_escalated > 0' "$RUNNER_TEMP/counts" >/dev/null; then
+            echo "::warning::Seven-day gaps need review. See the private audit register."
+          fi
