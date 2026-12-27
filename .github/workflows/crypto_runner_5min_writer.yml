@@ -218,3 +218,24 @@ jobs:
           set -euo pipefail
           if ! jq -e '.pending_notification.event_id // empty' private_data/provider_incident_state.json >/dev/null; then exit 0; fi
           gh api --method POST "repos/$PRIVATE_REPOSITORY/dispatches" -f event_type=five-minute-notices
+
+  followup:
+    name: Request independent checks after a successful write
+    needs: write
+    if: >-
+      github.ref == 'refs/heads/main' && needs.write.result == 'success' &&
+      (vars.FIVE_MINUTE_AUDIT_AUTOMATION == 'enabled' || vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write # Dispatch only. No checkout, repository credentials or receipt input.
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Queue quick gap audit
+        if: vars.FIVE_MINUTE_AUDIT_AUTOMATION == 'enabled'
+        run: gh workflow run crypto_runner_5min_gap_audit.yml --ref main -f scope=quick
+      - name: Queue current-month synchronization independently
+        if: "!cancelled() && vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled'"
+        run: gh workflow run crypto_runner_5min_maintenance.yml --ref main -f operation=sync

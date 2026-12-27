@@ -70,9 +70,15 @@ jobs:
           writer = load_flow.call("writer")
           abort "Unexpected CSV schedule" unless scheduled.call(maintenance) == ["23 2 * * *", "17 4 * * 0", "41 1 25-31 * *"].sort
           abort "Unexpected closeout schedule" unless scheduled.call(archive) == ["31 5 3,4,5 * *"]
-          [maintenance, archive, writer].each do |flow|
+          audit = load_flow.call("gap_audit")
+          followup = writer.fetch("jobs").fetch("followup")
+          abort "Follow-up must depend on a successful write" unless followup["needs"] == "write" &&
+            followup["if"].include?("needs.write.result == 'success'") && followup["if"].include?("refs/heads/main")
+          abort "Dispatch job must have only Actions write" unless followup["permissions"] == {"actions"=>"write"}
+          abort "Dispatch job cannot check out code or read secrets" if followup.to_s.include?("secrets.") || followup["steps"].any? { |s| s.key?("uses") }
+          [maintenance, archive, writer, audit].each do |flow|
             abort "Require read-only workflow token" unless flow["permissions"] == {"contents"=>"read"}
-            abort "Unreviewed job permission override" if flow["jobs"].values.any? { |job| job.key?("permissions") }
+            abort "Unreviewed job permission override" if flow["jobs"].values.any? { |job| job.key?("permissions") && !job.equal?(followup) }
           end
           gate = "vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled'"
           plan = maintenance.fetch("jobs").fetch("plan")
@@ -81,11 +87,13 @@ jobs:
           abort "Missing independent audits" unless scheduled.call(audit) == ["11 3 * * *", "37 * * * *"]
           abort "Audit opt-in missing" unless audit.dig("jobs","register","if").include?("FIVE_MINUTE_AUDIT_AUTOMATION")
           [audit, maintenance].each do |flow|
-            trigger = (flow["on"] || flow.fetch(true)).fetch("workflow_run")
-            abort "Invalid writer handoff" unless trigger == {"branches"=>["main"],"types"=>["completed"],"workflows"=>[writer["name"]]}
-            condition = flow["jobs"].values.first.fetch("if")
-            abort "Untrusted writer" unless condition.include?("head_repository.full_name == github.repository") && condition.include?("conclusion == 'success'")
+            events = flow["on"] || flow.fetch(true)
+            abort "Require explicit dispatch" unless events.keys.sort == ["schedule","workflow_dispatch"]
           end
+          expected_runs = ["gh workflow run crypto_runner_5min_gap_audit.yml --ref main -f scope=quick",
+                           "gh workflow run crypto_runner_5min_maintenance.yml --ref main -f operation=sync"]
+          abort "Invalid writer handoff" unless followup["steps"].map { |step| step["run"] } == expected_runs
+          abort "Missing sync gate" unless plan["if"].include?("inputs.operation != 'sync'")
           abort "Writer may only save receipts" if writer["jobs"].key?("materialize")
           abort "No raw minute recovery" if maintenance.to_s.include?("ALLOW_MINUTE_REPAIR")
           abort "Missing archive gate" unless archive.dig("jobs","archive","if").include?("vars.FIVE_MINUTE_ARCHIVE_AUTOMATION == 'enabled'")

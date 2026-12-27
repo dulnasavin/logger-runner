@@ -6,15 +6,11 @@ on:
         type: choice
         required: true
         default: audit
-        options: [audit, repair, prepare, baseline-audit, baseline-repair, daily-recover, weekly-maintain]
+        options: [audit, repair, prepare, baseline-audit, baseline-repair, daily-recover, weekly-maintain, sync]
       month:
         description: UTC month YYYY-MM (omit for baseline operations)
         type: string
         required: false
-  workflow_run:
-    workflows: ["Crypto Logger | Ordered receipt writer"]
-    branches: [main]
-    types: [completed]
   schedule:
     - cron: '23 2 * * *'
     - cron: '17 4 * * 0'
@@ -32,18 +28,14 @@ jobs:
     name: Plan CSV checks
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled' &&
-        (github.event_name != 'workflow_run' ||
-         (github.event.workflow_run.conclusion == 'success' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.head_branch == 'main'))))
+      ((github.event_name == 'workflow_dispatch' && inputs.operation != 'sync') ||
+       vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     env:
-      AFTER_WRITER: ${{ github.event_name == 'workflow_run' }}
+      AFTER_WRITER: ${{ inputs.operation == 'sync' }}
       REQUEST: ${{ inputs.operation }}
       TARGET: ${{ inputs.month }}
       CRON: ${{ github.event.schedule }}
