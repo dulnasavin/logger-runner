@@ -8,6 +8,7 @@ on:
       - "Crypto Logger | Ordered receipt writer"
       - "Crypto Logger | Five-minute CSV maintenance"
       - "Crypto Logger | Five-minute gap audit"
+      - "Crypto Logger | Independent minute verification"
       - "Crypto Logger | Manual five-minute coverage audit"
       - "Crypto Logger | Monthly coin archive"
       - "Crypto Logger | Migrate or restore baseline partitions"
@@ -63,6 +64,8 @@ jobs:
               ["Crypto Logger | Three-lane dispatcher", ".github/workflows/crypto_runner_5min_dispatch.yml"],
               ["Crypto Logger | Ordered receipt writer", ".github/workflows/crypto_runner_5min_writer.yml"],
               ["Crypto Logger | Five-minute CSV maintenance", ".github/workflows/crypto_runner_5min_maintenance.yml"],
+              ["Crypto Logger | Five-minute gap audit", ".github/workflows/crypto_runner_5min_gap_audit.yml"],
+              ["Crypto Logger | Independent minute verification", ".github/workflows/crypto_runner_5min_minutes.yml"],
               ["Crypto Logger | Manual five-minute coverage audit", ".github/workflows/crypto_runner_5min_audit.yml"],
               ["Crypto Logger | Monthly coin archive", ".github/workflows/crypto_runner_5min_archive.yml"],
               ["Crypto Logger | Migrate or restore baseline partitions", ".github/workflows/crypto_runner_5min_migrate.yml"],

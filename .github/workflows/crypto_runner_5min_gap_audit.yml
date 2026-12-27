@@ -88,6 +88,7 @@ jobs:
           FIRST: ${{ steps.release.outputs.first }}
           READ_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           WRITE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
+          REPAIR: ${{ vars.FIVE_MINUTE_PROXY_REPAIR }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
@@ -100,7 +101,9 @@ jobs:
           printf '%s\n' '#!/bin/sh' 'case "$1" in *Username*) echo x-access-token;; *Password*) echo "$ACCESS";; *) exit 1;; esac' > "$GIT_ASKPASS"
           chmod 700 "$GIT_ASKPASS"
           export ACCESS="$READ_TOKEN"
-          audit() { env -u WRITE_TOKEN -u READ_TOKEN -u ACCESS -u GIT_ASKPASS python "$script" "$SCOPE" --first "$FIRST" --now "$now" "$@"; }
+          flags=()
+          if [[ "$REPAIR" == enabled ]]; then flags+=(--minute); fi
+          audit() { env -u WRITE_TOKEN -u READ_TOKEN -u ACCESS -u GIT_ASKPASS python "$script" "$SCOPE" --first "$FIRST" --now "$now" "${flags[@]}" "$@"; }
           for attempt in 1 2 3; do
             now=$(date -u +%FT%TZ)
             git -C private_data fetch --quiet origin runtime-data
@@ -126,3 +129,11 @@ jobs:
           if jq -e '.newly_escalated > 0' "$RUNNER_TEMP/counts" >/dev/null; then
             echo "::warning::Seven-day gaps need review. See the private audit register."
           fi
+
+      - name: Deliver grouped outage, dispute, escalation and resolution notices
+        if: success() && vars.FIVE_MINUTE_PRIVATE_ALERTS == 'enabled'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_PROVIDER_ISSUE_TOKEN }}
+        run: |
+          set -euo pipefail
+          python "private_source/Crypto Logger-Private Repo/five_minute_notices.py" private_data/five_minute/audit
