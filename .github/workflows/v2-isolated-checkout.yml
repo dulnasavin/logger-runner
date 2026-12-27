@@ -1,54 +1,24 @@
-name: V2 isolated checkout rehearsal
+name: V2 isolated dispatch rehearsal
 on:
   push:
     branches: [rehearsal/v2-20261227]
 permissions:
   contents: read
 jobs:
-  access:
-    if: github.repository == 'dulnasavin/logger-runner' && github.actor == 'dulnasavin'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: 4bd988c367741e10661ce63bc604dc71757ce911
-          persist-credentials: false
-      - name: Verify private support checkout with the existing runner credential path
-        uses: ./.github/actions/runner-support
-        with:
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
-      - name: Verify pinned support and disabled mode without publishing private files
-        run: |
-          set -euo pipefail
-          test "$(git -C private_runner_support rev-parse HEAD)" = 1255adce877b0f08eea23c672323f4d5a86f779c
-          test -s scripts/crypto_runner_5min_handoff.py
-          test -s scripts/crypto_runner_5min_lane_lease.py
-          test -s scripts/crypto_runner_5min_watchdog.py
-          jq -e '.mode=="legacy"' config/five_minute_collection.json >/dev/null
-      - name: Verify read access to the candidate support revision
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          repository: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-          ref: 612c5e8fac52d308a66c0a085fbc957e71f26501
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
-          persist-credentials: false
-          path: candidate
-          sparse-checkout: runner-support
-      - name: Confirm checkout identity
-        run: |
-          test "$(git -C candidate rev-parse HEAD)" = 612c5e8fac52d308a66c0a085fbc957e71f26501
-  maintenance:
+  dispatch:
     if: github.repository == 'dulnasavin/logger-runner' && github.actor == 'dulnasavin'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
     steps:
-      - name: Check dedicated maintenance read configuration
+      - name: Dispatch only the reviewed offline regression on this test branch
         env:
-          CONFIGURED: ${{ secrets.PRIVATE_CODE_READ_TOKEN != '' }}
-        run: test "$CONFIGURED" = true
-      - name: Check dedicated maintenance write configuration
-        if: always()
-        env:
-          CONFIGURED: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN != '' }}
-        run: test "$CONFIGURED" = true
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = "rehearsal/v2-20261227"
+          test "$(gh api "repos/$GH_REPO/contents/.github/workflows/draft-regression.yml?ref=$GITHUB_REF_NAME" --jq .sha)" = "829d164094810e12a425e1d94d9905ca5d89b1b8"
+          gh workflow run draft-regression.yml --ref "$GITHUB_REF_NAME"
