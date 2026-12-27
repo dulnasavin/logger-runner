@@ -1,23 +1,27 @@
-name: V2 isolated dispatch rehearsal
+name: V2 isolated repository permission check
 on:
-  workflow_dispatch:
-permissions:
-  contents: read
+  push:
+    branches: [rehearsal/v2-20261227]
+permissions: {}
 jobs:
-  dispatch:
-    if: github.repository == 'dulnasavin/logger-runner' && github.actor == 'dulnasavin'
+  verify:
+    if: github.repository == 'dulnasavin/logger-runner' && github.actor == 'dulnasavin' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    permissions:
-      contents: read
-      actions: write
+    timeout-minutes: 2
     steps:
-      - name: Dispatch only the reviewed offline regression on this test branch
+      - name: Check private rehearsal ref and round trip a unique marker
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF_NAME" = "rehearsal/v2-20261227"
-          test "$(gh api "repos/$GH_REPO/contents/.github/workflows/draft-regression.yml?ref=$GITHUB_REF_NAME" --jq .sha)" = "829d164094810e12a425e1d94d9905ca5d89b1b8"
-          gh workflow run draft-regression.yml --ref "$GITHUB_REF_NAME"
+          test -n "$GH_TOKEN"
+          repo='repos/dulnasavin/Repository-name-crypto-tracker-Private-Yes'
+          ref='rehearsal/v2-20261227'
+          test "$(gh api "$repo" --jq '.private')" = true
+          test "$(gh api "$repo/git/ref/heads/$ref" --jq '.object.sha')" = '01403c2063336d438f52ba822691a420b126a49e'
+          echo 'Private branch read confirmed'
+          path="$repo/contents/rehearsal/permissions-$GITHUB_RUN_ID.txt"
+          marker=$(printf 'V2 rehearsal %s' "$GITHUB_RUN_ID" | base64 -w0)
+          gh api -X PUT "$path" -f branch="$ref" -f message="Record isolated V2 permission check" -f content="$marker" --silent
+          test "$(gh api "$path?ref=$ref" --jq '.content' | tr -d '\n')" = "$marker"
+          echo 'Private write and independent read-back confirmed'
