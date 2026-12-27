@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [main, staging]
   push:
-    branches: [staging, draft/verified-five-minute-maintenance]
+    branches: [staging]
   workflow_dispatch:
 permissions:
   contents: read
@@ -116,84 +116,3 @@ jobs:
           write_jobs = jobs.select { |_name, job| job.dig("permissions", "actions") == "write" }.keys
           abort "Only the writer dispatch job needs Actions write" unless write_jobs == owners
           RUBY
-
-  isolated-handoff:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/draft/verified-five-minute-maintenance' && github.actor == 'dulnasavin' && github.repository == 'dulnasavin/logger-runner'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    permissions: {}
-    env:
-      REMOTE: https://github.com/dulnasavin/Repository-name-crypto-tracker-Private-Yes.git
-      PIN: e18056188813e1cfb09e56d5a9f96d33db6ea30c
-      GIT_TERMINAL_PROMPT: '0'
-    steps:
-      - name: Read immutable code and check runtime visibility
-        env:
-          ACCESS: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          test -n "$ACCESS"
-          export GIT_ASKPASS="$RUNNER_TEMP/ask"
-          printf '%s\n' '#!/bin/sh' 'case "$1" in *Username*) echo x-access-token;; *Password*) echo "$ACCESS";; *) exit 1;; esac' > "$GIT_ASKPASS"
-          chmod 700 "$GIT_ASKPASS"
-          git ls-remote --exit-code "$REMOTE" refs/heads/runtime-data > /dev/null
-          git init -q code
-          git -C code fetch --quiet --no-tags --depth=1 "$REMOTE" "$PIN"
-          test "$(git -C code rev-parse FETCH_HEAD)" = "$PIN"
-          git -C code checkout -q --detach "$PIN"
-      - name: Publish, independently verify and remove a synthetic probe only
-        env:
-          READER: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
-          WRITER: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$WRITER" && test -n "$READER" && test "$READER" != "$WRITER" || exit 1
-          export GIT_ASKPASS="$RUNNER_TEMP/ask"
-          ref="refs/heads/isolated-v2-test-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          git init -q probe
-          cd probe
-          printf 'fixture-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > marker
-          git add marker
-          git -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "Temporary isolated credential test"
-          sha=$(git rev-parse HEAD)
-          test -z "$(ACCESS="$READER" git ls-remote "$REMOTE" "$ref")"
-          cleanup() {
-            current=$(ACCESS="$READER" git ls-remote "$REMOTE" "$ref")
-            if [[ "$current" == "$sha"$'\t'"$ref" ]]; then
-              ACCESS="$WRITER" git push --quiet --force-with-lease="$ref:$sha" "$REMOTE" ":$ref"
-            fi
-            remaining=$(ACCESS="$READER" git ls-remote "$REMOTE" "$ref")
-            test -z "$remaining"
-          }
-          trap cleanup EXIT
-          ACCESS="$WRITER" git push --quiet --force-with-lease="$ref:" "$REMOTE" "HEAD:$ref"
-          git init -q ../verify
-          ACCESS="$READER" git -C ../verify fetch -q --no-tags "$REMOTE" "$ref"
-          test "$(git -C ../verify rev-parse FETCH_HEAD)" = "$sha"
-          git -C ../verify show FETCH_HEAD:marker | cmp marker -
-          cleanup
-          trap - EXIT
-      - name: Rehearse audit, projection and notification retries without network credentials
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "code/Crypto Logger-Private Repo"
-          PYTHONPATH=. python -m unittest discover -s tests -p 'test_five_minute_phase2.py' > "$RUNNER_TEMP/test.log" 2>&1
-          grep '^Ran ' "$RUNNER_TEMP/test.log"
-      - name: Check three exchange pairs without credentials or publication
-        timeout-minutes: 6
-        shell: bash
-        run: |
-          set -euo pipefail
-          python code/binance_history/rehearse_crosscheck.py > "$RUNNER_TEMP/replay" 2> "$RUNNER_TEMP/errors"
-          python - "$RUNNER_TEMP/replay" <<'PY'
-          import json,sys
-          rows=[json.loads(line.split(' ',1)[1]) for line in open(sys.argv[1]) if line.startswith('EXCHANGE_REHEARSAL ')]
-          assert len(rows)==3 and {row['pair'] for row in rows}=={'BTCUSDT','ETHUSDT','SOLUSDT'}
-          for row in rows:
-              assert row.get('minutes')==60
-              print(row['pair'],row['minutes'],row['quality']['strict_rows'])
-          PY
