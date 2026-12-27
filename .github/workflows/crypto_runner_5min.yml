@@ -96,11 +96,11 @@ jobs:
       - name: Load pinned private runner support
         uses: ./.github/actions/runner-support
         with:
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
 
       - name: Verify immutable slot and lane assignment
         env:
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           SLOT_UTC: ${{ inputs.slot_utc }}
           LANE: ${{ inputs.lane }}
           CLAIM_RUN_ID: ${{ inputs.claim_run_id }}
@@ -178,7 +178,7 @@ jobs:
       - name: Load pinned private runner support
         uses: ./.github/actions/runner-support
         with:
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
 
       - name: "02.1 Display production run identity"
         id: stage_02_1_display_production_run_identity
@@ -204,12 +204,12 @@ jobs:
       - name: "03.1 Validate effective private repository tokens"
         id: stage_03_1_validate_effective_private_repository_tokens
         env:
-          PRIVATE_CODE_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_CODE_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
         run: |
           set -euo pipefail
-          test -n "$PRIVATE_CODE_TOKEN" || { echo "❌ PRIVATE_CODE_READ_TOKEN/PRIVATE_REPO_TOKEN missing"; exit 1; }
-          test -n "$PRIVATE_DATA_TOKEN" || { echo "❌ PRIVATE_DATA_WRITE_TOKEN/PRIVATE_REPO_TOKEN missing"; exit 1; }
+          test -n "$PRIVATE_CODE_TOKEN" || { echo "❌ PRIVATE_CODE_READ_TOKEN missing"; exit 1; }
+          test -n "$PRIVATE_DATA_TOKEN" || { echo "❌ PRIVATE_DATA_WRITE_TOKEN missing"; exit 1; }
           echo "✅ Effective private code-read and runtime-data tokens configured"
 
       # ======================================================================
@@ -220,7 +220,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.PRIVATE_REPOSITORY }}
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           ref: ${{ env.PRIVATE_CODE_SHA }}
           path: private_logger
           fetch-depth: 1
@@ -245,12 +245,12 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.PRIVATE_REPOSITORY }}
-          token: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           ref: ${{ env.PRIVATE_DATA_BRANCH }}
           path: private_data
           fetch-depth: 1
           # V2 reads only current state and receipt files. Historical CSV
-          # recovery runs in the independent Audit workflow.
+          # recovery runs in maintenance. The coverage audit is read-only.
           sparse-checkout: |
             /csv_state.json
             /provider_incident_state.json
@@ -262,7 +262,7 @@ jobs:
       - name: "04.4 Verify runtime-data branch and copy named state"
         id: stage_04_4_verify_runtime_data_branch_and_copy_named_state
         env:
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
@@ -756,7 +756,7 @@ jobs:
       - name: "26.2 Publish receipt with fast-forward retry"
         id: verify_core
         env:
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"
           RECEIPT_REL: ${{ steps.validate_receipt.outputs.receipt_rel }}
         run: |

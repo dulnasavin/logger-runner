@@ -43,7 +43,7 @@ jobs:
       - name: Load pinned private runner support
         uses: ./.github/actions/runner-support
         with:
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
 
       - name: Wait until handoff time
         run: |
@@ -68,7 +68,7 @@ jobs:
         env:
           WORKFLOW: crypto_runner_5min.yml
           PRIVATE_REPO: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
         run: |
           set -euo pipefail
           test -n "$PRIVATE_DATA_TOKEN"
