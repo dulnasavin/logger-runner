@@ -130,10 +130,11 @@ jobs:
             echo "::warning::Seven-day gaps need review. See the private audit register."
           fi
 
-      - name: Deliver grouped outage, dispute, escalation and resolution notices
+      - name: Wake the private notification worker after publication
         if: success() && vars.FIVE_MINUTE_PRIVATE_ALERTS == 'enabled'
         env:
-          GH_TOKEN: ${{ secrets.PRIVATE_PROVIDER_ISSUE_TOKEN }}
+          GH_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
         run: |
           set -euo pipefail
-          python "private_source/Crypto Logger-Private Repo/five_minute_notices.py" private_data/five_minute/audit
+          if ! jq -e '.notifications > 0' "$RUNNER_TEMP/counts" >/dev/null; then exit 0; fi
+          gh api --method POST "repos/$PRIVATE_REPOSITORY/dispatches" -f event_type=five-minute-notices
