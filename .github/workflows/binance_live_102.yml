@@ -1,7 +1,9 @@
 name: Binance Live | 102 Markets
-run-name: Binance Live | manual batch ${{ github.run_number }}
+run-name: Binance Live | batch ${{ github.run_number }}
 
 on:
+  schedule:
+    - cron: '17 1 * * *'
   workflow_dispatch:
     inputs:
       pair:
@@ -23,7 +25,10 @@ env:
 
 jobs:
   live:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'schedule' && vars.V2_DAILY_MINUTE_COLLECTION == 'enabled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     steps:
