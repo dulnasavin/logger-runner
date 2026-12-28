@@ -93,9 +93,13 @@ jobs:
           plan = maintenance.fetch("jobs").fetch("plan")
           abort "Missing maintenance gate" unless plan.fetch("if").include?(gate) && plan["if"].include?("refs/heads/main")
           audit = load_flow.call("gap_audit")
-          abort "Missing independent audits" unless scheduled.call(audit) == ["11 3 * * *", "37 * * * *"]
+          triggers = audit["on"] || audit.fetch(true)
+          abort "Audit must be dispatch-only" unless triggers.keys == ["workflow_dispatch"]
+          scope = triggers.dig("workflow_dispatch", "inputs", "scope")
+          abort "Missing audit scopes" unless scope["required"] && scope["options"] == ["quick","hourly","daily"]
+          abort "Invalid audit scope mapping" unless audit.dig("jobs","register","env","SCOPE") == '$' + '{{ inputs.scope }}'
           abort "Audit opt-in missing" unless audit.dig("jobs","register","if").include?("FIVE_MINUTE_AUDIT_AUTOMATION")
-          [audit, maintenance].each do |flow|
+          [maintenance].each do |flow|
             events = flow["on"] || flow.fetch(true)
             abort "Require explicit dispatch" unless events.keys.sort == ["schedule","workflow_dispatch"]
           end
