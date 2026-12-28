@@ -1,125 +1,22 @@
-name: "Crypto Logger | Three-lane dispatcher"
-run-name: "Crypto Logger | Dispatch | ${{ inputs.slot_utc || inputs.trigger_unix }}"
-
+name: Isolated cron receipt
+run-name: "Isolated dispatcher | ${{ inputs.trigger_unix }}"
 on:
   workflow_dispatch:
     inputs:
-      slot_utc:
-        description: "Manual UTC slot, leave blank for cron"
-        required: false
-        default: ""
-        type: string
       trigger_unix:
-        description: "Cron execution Unix time (%cjo:unixtime%), leave blank for manual slot"
-        required: false
-        default: ""
+        required: true
         type: string
-
-permissions:
-  contents: read
-  actions: write
-  issues: write
-
-concurrency:
-  group: crypto-five-minute-dispatcher
-  cancel-in-progress: false
-  queue: max
-
+permissions: {}
 jobs:
-  choose:
+  receipt:
+    if: github.ref == 'refs/heads/test/isolated-cron-1b0670f6'
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      SLOT_UTC: ${{ inputs.slot_utc }}
-      TRIGGER_UNIX: ${{ inputs.trigger_unix }}
+    timeout-minutes: 2
     steps:
-      - name: Checkout protected routing rules
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      - name: Load pinned private runner support
-        uses: ./.github/actions/runner-support
-        with:
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
-
-      - name: Wait until handoff time
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REF" = "refs/heads/main"
-          python scripts/verify_collection_mode.py --require v2
-          slot="$(python scripts/crypto_runner_5min_handoff.py resolve \
-            --slot "$SLOT_UTC" --trigger-unix "$TRIGGER_UNIX")"
-          echo "SLOT_UTC=$slot" >> "$GITHUB_ENV"
-          SLOT_UTC="$slot"
-          # Do not claim or collect slots from the intentional shutdown.
-          jq -e --arg slot "$SLOT_UTC" '(.first_slot_utc | fromdateiso8601) <= ($slot | fromdateiso8601)' config/five_minute_collection.json >/dev/null || {
-            echo "::error::Slot is invalid or earlier than the protected V2 start."
-            exit 1
-          }
-          seconds="$(python scripts/crypto_runner_5min_handoff.py wait --slot "$SLOT_UTC")"
-          echo "Handoff opens 10 seconds before $SLOT_UTC; waiting $seconds seconds"
-          sleep "$seconds"
-
-      - name: Choose and permanently claim one lane
-        id: route
+      - name: Verify isolated input without checkout or secrets
         env:
-          WORKFLOW: crypto_runner_5min.yml
-          PRIVATE_REPO: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
+          VALUE: ${{ inputs.trigger_unix }}
         run: |
-          set -euo pipefail
-          test -n "$PRIVATE_DATA_TOKEN"
-          gh api "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs?per_page=100" > "$RUNNER_TEMP/collector-runs.json"
-          echo "Advisory running-time estimate (not used to choose a lane):"
-          python scripts/crypto_runner_5min_handoff.py forecast --slot "$SLOT_UTC" \
-            --input "$RUNNER_TEMP/collector-runs.json"
-          lane="$(python scripts/crypto_runner_5min_lane_lease.py reserve "$RUNNER_TEMP/collector-runs.json")"
-          path="$(python scripts/crypto_runner_5min_handoff.py path --slot "$SLOT_UTC")"
-          python scripts/crypto_runner_5min_handoff.py claim --slot "$SLOT_UTC" \
-            --lane "$lane" --run-id "$GITHUB_RUN_ID" --output "$RUNNER_TEMP/slot-claim.json"
-          content="$(base64 -w0 "$RUNNER_TEMP/slot-claim.json")"
-          claimed=0
-          for attempt in 1 2 3; do
-            if GH_TOKEN="$PRIVATE_DATA_TOKEN" gh api -X PUT \
-              "repos/$PRIVATE_REPO/contents/$path" \
-              -f branch=runtime-data -f message="Claim five-minute slot $SLOT_UTC for $lane" \
-              -f content="$content" >/dev/null; then
-              claimed=1
-              break
-            fi
-            if GH_TOKEN="$PRIVATE_DATA_TOKEN" gh api \
-              "repos/$PRIVATE_REPO/contents/$path?ref=runtime-data" --jq .content > "$RUNNER_TEMP/remote-claim.b64" 2>/dev/null; then
-              if base64 -d "$RUNNER_TEMP/remote-claim.b64" | jq -e --arg owner "$GITHUB_RUN_ID" --arg lane "$lane" --arg slot "$SLOT_UTC"                 '.dispatcher_run_id==$owner and .lane==$lane and .slot_utc==$slot' >/dev/null; then
-                claimed=1
-                break
-              fi
-              echo "::error::Another dispatcher already owns this slot"
-              exit 1
-            fi
-            sleep 1
-          done
-          test "$claimed" -eq 1 || { echo "::error::Could not safely claim slot"; exit 1; }
-          echo "Committed claim for $SLOT_UTC to $lane; a late finish cannot reassign it"
-          dispatched="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-          gh workflow run "$WORKFLOW" --ref main \
-            -f lane="$lane" -f slot_utc="$SLOT_UTC" \
-            -f dispatched_at_utc="$dispatched" -f claim_run_id="$GITHUB_RUN_ID"
-          echo "lane=$lane" >> "$GITHUB_OUTPUT"
-          echo "Dispatched $SLOT_UTC to $lane at $dispatched"
-
-      - name: Record a missed dispatch or routing failure
-        if: ${{ failure() }}
-        run: |
-          set -euo pipefail
-          title="Five-minute dispatcher gap"
-          body="Slot ${SLOT_UTC} could not be assigned or dispatched. Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. The gap audit must inspect all 102 markets."
-          number="$(gh issue list --state open --search "$title in:title" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
-          if test -n "$number"; then
-            gh issue comment "$number" --body "$body"
-          else
-            gh issue create --title "$title" --body "$body"
-          fi
-
+          set -eu
+          [[ "$VALUE" =~ ^[0-9]{10}$ ]] && (( VALUE <= $(date +%s) + 90 && VALUE >= $(date +%s) - 900 )) || exit 1
+          echo "Validated isolated trigger" >> "$GITHUB_STEP_SUMMARY"
