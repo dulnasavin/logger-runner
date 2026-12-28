@@ -81,6 +81,7 @@ jobs:
           FIRST: ${{ steps.release.outputs.first }}
           READ_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           WRITE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
+          CATCHUP: ${{ vars.V2_MINUTE_CATCHUP }}
           REPAIR: ${{ vars.FIVE_MINUTE_PROXY_REPAIR }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
@@ -96,6 +97,7 @@ jobs:
           export ACCESS="$READ_TOKEN"
           flags=()
           if [[ "$REPAIR" == enabled ]]; then flags+=(--minute); fi
+          if [[ "$REPAIR" == enabled && "$CATCHUP" == enabled && "$SCOPE" != quick ]]; then flags+=(--catchup); fi
           audit() { env -u WRITE_TOKEN -u READ_TOKEN -u ACCESS -u GIT_ASKPASS python "$script" "$SCOPE" --first "$FIRST" --now "$now" "${flags[@]}" "$@"; }
           for attempt in 1 2 3; do
             now=$(date -u +%FT%TZ)
