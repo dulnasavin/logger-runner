@@ -8,7 +8,7 @@ on:
         default: audit
         options: [audit, repair, prepare, baseline-audit, baseline-repair, daily-recover, weekly-maintain, sync]
       month:
-        description: UTC month YYYY-MM (omit for baseline operations)
+        description: UTC month YYYY-MM (sync also accepts comma-separated repaired months)
         type: string
         required: false
   schedule:
@@ -63,6 +63,9 @@ jobs:
           today = dt.datetime.now(dt.timezone.utc).date()
           current = today.strftime("%Y-%m")
           if env.get("AFTER_WRITER") == "true":
+              recovered = month.split(",") if month else []
+              if any(not re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])", m) or m > current for m in recovered):
+                  raise SystemExit("Invalid sync month")
               op, month = "sync", current
           elif env["GITHUB_EVENT_NAME"] == "schedule":
               op = {"23 2 * * *":"daily-recover", "17 4 * * 0":"weekly-maintain",
@@ -70,6 +73,8 @@ jobs:
               if op == "prepare":
                   month = (today.replace(day=1)+dt.timedelta(days=32)).strftime("%Y-%m")
           tasks = [{"op":op, "month":month}]
+          if op == "sync":
+              tasks.extend({"op":"sync","month":m} for m in sorted(set(recovered)-{current}))
           if op in ("daily-recover", "weekly-maintain"):
               names = subprocess.check_output(["git","ls-tree","-r","--name-only","HEAD","--",
                   "five_minute/ready_index","five_minute/ready_registry","data/ready/5m","five_minute/recovery"],text=True)

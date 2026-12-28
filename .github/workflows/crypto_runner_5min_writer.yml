@@ -234,8 +234,9 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - name: Queue quick gap audit
+        id: quick
         if: vars.FIVE_MINUTE_AUDIT_AUTOMATION == 'enabled'
         run: gh workflow run crypto_runner_5min_gap_audit.yml --ref main -f scope=quick
-      - name: Queue current-month synchronization independently
-        if: "!cancelled() && vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled'"
+      - name: Sync directly if quick audit is disabled or dispatch failed
+        if: "!cancelled() && steps.quick.outcome != 'success' && vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled'"
         run: gh workflow run crypto_runner_5min_maintenance.yml --ref main -f operation=sync

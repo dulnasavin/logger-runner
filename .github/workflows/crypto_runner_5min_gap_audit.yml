@@ -24,7 +24,9 @@ jobs:
       github.ref == 'refs/heads/main' &&
       vars.FIVE_MINUTE_AUDIT_AUTOMATION == 'enabled'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.scope == 'quick' && 15 || 120 }}
+    outputs:
+      months: ${{ steps.publish.outputs.months }}
     env:
       PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
       SCOPE: ${{ github.event.schedule == '11 3 * * *' && 'daily' || inputs.scope || 'hourly' }}
@@ -76,6 +78,7 @@ jobs:
             exit 1
           fi
       - name: Check committed receipts and publish only gap records
+        id: publish
         env:
           PIN: ${{ steps.release.outputs.private_code_sha }}
           FIRST: ${{ steps.release.outputs.first }}
@@ -103,6 +106,10 @@ jobs:
             now=$(date -u +%FT%TZ)
             git -C private_data fetch --quiet origin runtime-data
             git -C private_data reset --quiet --hard FETCH_HEAD
+            # Plan against the same small manifests on both passes, even after a push race.
+            if [[ "$REPAIR" == enabled ]]; then
+              git -C private_data sparse-checkout add '/data/ready/1m/*/*/manifest.json'
+            fi
             audit --paths | git -C private_data sparse-checkout set --no-cone --stdin
             audit > "$RUNNER_TEMP/counts"
             cat "$RUNNER_TEMP/counts" >> "$GITHUB_STEP_SUMMARY"
@@ -121,6 +128,7 @@ jobs:
             if [[ "$attempt" == 3 ]]; then echo "::error::Unconfirmed audit publication"; exit 1; fi
             sleep "$((attempt * 3))"
           done
+          echo "months=$(jq -r '.sync_months | join(",")' "$RUNNER_TEMP/counts")" >> "$GITHUB_OUTPUT"
           if jq -e '.newly_escalated > 0' "$RUNNER_TEMP/counts" >/dev/null; then
             echo "::warning::Seven-day gaps need review. See the private audit register."
           fi
@@ -133,3 +141,24 @@ jobs:
           set -euo pipefail
           if ! jq -e '.notifications > 0' "$RUNNER_TEMP/counts" >/dev/null; then exit 0; fi
           gh api --method POST "repos/$PRIVATE_REPOSITORY/dispatches" -f event_type=five-minute-notices
+
+  sync:
+    name: Project committed repairs and live prices
+    needs: register
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled' &&
+      (inputs.scope == 'quick' || needs.register.outputs.months != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      MONTHS: ${{ needs.register.outputs.months }}
+    steps:
+      - name: Dispatch ordered sync even if quick recovery failed
+        run: |
+          set -euo pipefail
+          gh workflow run crypto_runner_5min_maintenance.yml --ref main -f operation=sync -f month="$MONTHS"
