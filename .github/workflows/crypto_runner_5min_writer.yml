@@ -34,7 +34,7 @@ jobs:
       - name: Load pinned private runner support
         uses: ./.github/actions/runner-support
         with:
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
 
       - name: Check protected collection mode
         id: mode
@@ -73,7 +73,7 @@ jobs:
       - name: Load pinned private runner support
         uses: ./.github/actions/runner-support
         with:
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
 
       - name: Select pinned private source
         id: release
@@ -87,7 +87,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.PRIVATE_REPOSITORY }}
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           ref: ${{ steps.release.outputs.private_code_sha }}
           path: private_source
           sparse-checkout: |
@@ -100,7 +100,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.PRIVATE_REPOSITORY }}
-          token: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           ref: ${{ env.DATA_BRANCH }}
           path: private_data
           sparse-checkout: |
@@ -113,10 +113,12 @@ jobs:
 
       - name: Apply receipt and publish one fast-forward commit
         env:
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
+          python scripts/verify_collection_mode.py --require v2
+          first_slot="$(jq -er '.first_slot_utc' config/five_minute_collection.json)"
           SCRIPT="$GITHUB_WORKSPACE/private_source/Crypto Logger-Private Repo/five_minute_store.py"
           test -s "$SCRIPT"
           ASKPASS="${RUNNER_TEMP}/five-minute-writer-askpass"
@@ -176,7 +178,13 @@ jobs:
               fi
             fi
             args=()
-            for file in "${paths[@]}"; do args+=(--receipt "$file"); done
+            for file in "${paths[@]}"; do
+              jq -e --arg first "$first_slot" '(.slot_utc | fromdateiso8601) >= ($first | fromdateiso8601)' "$file" >/dev/null || {
+                echo "::error::Receipt slot is invalid or earlier than the protected V2 start."
+                exit 1
+              }
+              args+=(--receipt "$file")
+            done
             python "$SCRIPT" apply --root five_minute --state csv_state.json "${args[@]}"
             git add -- five_minute provider_incident_state.json
             changed="$(git diff --cached --name-only)"
@@ -202,63 +210,33 @@ jobs:
           echo "::error::Writer could not publish after five safe retries"
           exit 1
 
-
-      - name: Record pending provider event in the private repository and verify acknowledgement
+      - name: Wake the private notification worker after publication
+        if: success() && vars.FIVE_MINUTE_PRIVATE_ALERTS == 'enabled'
         env:
-          GH_TOKEN: ${{ secrets.PRIVATE_PROVIDER_ISSUE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
-          GIT_TERMINAL_PROMPT: "0"
+          GH_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
         run: |
           set -euo pipefail
-          cd private_data
-          export GIT_ASKPASS="$RUNNER_TEMP/provider-ack-askpass"
-          trap 'rm -f "$GIT_ASKPASS"' EXIT
-          umask 077
-          cat > "$GIT_ASKPASS" <<'SH'
-          #!/bin/sh
-          case "$1" in
-            *Username*) echo x-access-token ;;
-            *Password*) printf '%s\n' "$PRIVATE_DATA_TOKEN" ;;
-            *) exit 1 ;;
-          esac
-          SH
-          chmod 700 "$GIT_ASKPASS"
-          git fetch origin "$DATA_BRANCH"
-          git reset --hard FETCH_HEAD
-          id="$(jq -r '.pending_notification.event_id // empty' provider_incident_state.json)"
-          if [[ -z "$id" ]]; then exit 0; fi
-          [[ "$id" =~ ^[0-9a-f]{32}$ ]]
-          event="five_minute/provider_events/$id.json"
-          if [[ ! -f "$event" ]]; then
-            echo "::warning::Pending event predates the receipt writer; check existing delivery records"
-            exit 0
-          fi
-          title="Price logger provider event $id"
-          matches="$(gh api --paginate "repos/$PRIVATE_REPOSITORY/issues?state=all&per_page=100" \
-            --jq ".[] | select(.pull_request == null and .title == \"$title\") | .number")"
-          if [[ -z "$matches" ]]; then
-            summary="$(jq -r '[.event_type,.severity,.notification_reason] | join(" / ")' "$event")"
-            matches="$(gh api --method POST "repos/$PRIVATE_REPOSITORY/issues" \
-              -f title="$title" -f body="$summary. Evidence is recorded in the private runtime receipt journal." --jq .number)"
-          fi
-          [[ "$matches" =~ ^[0-9]+$ ]]
-          actual="$(gh api "repos/$PRIVATE_REPOSITORY/issues/$matches" --jq .title)"
-          [[ "$actual" == "$title" ]]
-          for attempt in 1 2 3 4 5; do
-            git fetch origin "$DATA_BRANCH"
-            git reset --hard FETCH_HEAD
-            ack="five_minute/provider_events/$id.ack.json"
-            if [[ -f "$ack" ]]; then jq -e --arg id "$id" --argjson n "$matches" '.event_id==$id and .private_issue==$n' "$ack"; exit 0; fi
-            jq -nc --arg id "$id" --argjson n "$matches" '{event_id:$id,private_issue:$n}' > "$ack"
-            if [[ "$(jq -r '.pending_notification.event_id // empty' provider_incident_state.json)" == "$id" ]]; then
-              python "$GITHUB_WORKSPACE/private_source/Crypto Logger-Private Repo/provider_consensus.py" \
-                acknowledge-delivery --state-file provider_incident_state.json --event-file "$event"
-            fi
-            git add -- "$ack" provider_incident_state.json
-            git commit -qm "Record confirmed private provider issue $matches"
-            commit="$(git rev-parse HEAD)"
-            git push origin "HEAD:$DATA_BRANCH" || true
-            git fetch origin "$DATA_BRANCH"
-            if git merge-base --is-ancestor "$commit" FETCH_HEAD; then exit 0; fi
-          done
-          exit 1
+          if ! jq -e '.pending_notification.event_id // empty' private_data/provider_incident_state.json >/dev/null; then exit 0; fi
+          gh api --method POST "repos/$PRIVATE_REPOSITORY/dispatches" -f event_type=five-minute-notices
+
+  followup:
+    name: Request independent checks after a successful write
+    needs: write
+    if: >-
+      github.ref == 'refs/heads/main' && needs.write.result == 'success' &&
+      (vars.FIVE_MINUTE_AUDIT_AUTOMATION == 'enabled' || vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write # Dispatch only. No checkout, repository credentials or receipt input.
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Queue quick gap audit
+        id: quick
+        if: vars.FIVE_MINUTE_AUDIT_AUTOMATION == 'enabled'
+        run: gh workflow run crypto_runner_5min_gap_audit.yml --ref main -f scope=quick
+      - name: Sync directly if quick audit is disabled or dispatch failed
+        if: "!cancelled() && steps.quick.outcome != 'success' && vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled'"
+        run: gh workflow run crypto_runner_5min_maintenance.yml --ref main -f operation=sync

@@ -6,6 +6,9 @@ on:
       - "5min Crypto Runner"
       - "Crypto Logger | Three-lane dispatcher"
       - "Crypto Logger | Ordered receipt writer"
+      - "Crypto Logger | Five-minute CSV maintenance"
+      - "Crypto Logger | Five-minute gap audit"
+      - "Crypto Logger | Independent minute verification"
       - "Crypto Logger | Manual five-minute coverage audit"
       - "Crypto Logger | Monthly coin archive"
       - "Crypto Logger | Migrate or restore baseline partitions"
@@ -22,7 +25,7 @@ permissions:
   contents: read
 
 env:
-  # Avoid new queued requests while the free Make plan has no credits.
+  # GitHub issues are the primary channel. Email is optional.
   MAKE_EMAIL_ENABLED: "false"
 
 concurrency:
@@ -54,15 +57,15 @@ jobs:
           script: |
             const run = context.payload.workflow_run;
             const {owner, repo} = context.repo;
-            const supported = new Set([
-              "Neon Audit | Weekly", "Neon Audit | Daily", "Neon Maintenance",
-              "Neon Schema | Controlled Migration", "Crypto Logger | Staging", "Workflow Security", "CodeQL Advanced"
-            ]);
+            const supported = new Set(["Crypto Logger | Staging", "Workflow Security", "CodeQL Advanced"]);
             const failures = new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure"]);
             const fiveMinutePaths = new Map([
               ["5min Crypto Runner", ".github/workflows/crypto_runner_5min.yml"],
               ["Crypto Logger | Three-lane dispatcher", ".github/workflows/crypto_runner_5min_dispatch.yml"],
               ["Crypto Logger | Ordered receipt writer", ".github/workflows/crypto_runner_5min_writer.yml"],
+              ["Crypto Logger | Five-minute CSV maintenance", ".github/workflows/crypto_runner_5min_maintenance.yml"],
+              ["Crypto Logger | Five-minute gap audit", ".github/workflows/crypto_runner_5min_gap_audit.yml"],
+              ["Crypto Logger | Independent minute verification", ".github/workflows/crypto_runner_5min_minutes.yml"],
               ["Crypto Logger | Manual five-minute coverage audit", ".github/workflows/crypto_runner_5min_audit.yml"],
               ["Crypto Logger | Monthly coin archive", ".github/workflows/crypto_runner_5min_archive.yml"],
               ["Crypto Logger | Migrate or restore baseline partitions", ".github/workflows/crypto_runner_5min_migrate.yml"],
@@ -71,11 +74,11 @@ jobs:
             const isFiveMinute = run?.head_branch === "main" && fiveMinutePaths.has(run.name) &&
               fiveMinutePaths.get(run.name) === run.path;
             const isHistory = run?.path === ".github/workflows/binance_history_100.yml" &&
-              ["Binance History | 102 Markets", "Market History | 102 Markets"].includes(run.name) &&
+              run.name === "Market History | 102 Markets" &&
               run.event === "workflow_dispatch" && run.head_branch === "main";
             const isLive = (
               (run?.path === ".github/workflows/binance_live_102.yml" &&
-                ["Binance Live | 102 Markets", "Market Live | 102 Markets"].includes(run.name)) ||
+                run.name === "Binance Live | 102 Markets") ||
               (run?.path === ".github/workflows/kraken_live_102.yml" &&
                 run.name === "Kraken Live | 102 Markets")
             ) && run.event === "workflow_dispatch" && run.head_branch === "main";
@@ -121,16 +124,18 @@ jobs:
               "CRYPTO LOGGER - FINAL WORKFLOW OUTCOME",
               "", "WHAT HAPPENED",
               `${run.name} ended with ${run.conclusion}.`,
-              `Run #${run.run_number}; attempt ${run.run_attempt}.`,
+              `Run #${run.run_number}, attempt ${run.run_attempt}.`,
               "", "FAILED STAGE", ...details,
               "", "FINAL JOB OUTCOMES", ...jobOutcomes,
               "", "ACTION REQUIRED",
-              "Open the original run below and review its first failed or cancelled step. The step name identifies where execution stopped; it does not prove the underlying cause.",
+              "Open the original run and inspect the first failed or cancelled step before deciding what to retry.",
               isHistory
-                ? "The detailed history email was not confirmed or could not run. Check Make notification settings as well as the download step. After resolving the failure, run download again; verified files are reused."
+                ? "Review the history checkpoint and private manifests before resuming the selected exchange and operation."
                 : isLive
                 ? "The live collector failed. Inspect the first failed step and the history gate before retrying. Check the private manifests for any committed minutes."
-                : "For a data conflict or changed runtime snapshot, review the current data and start a fresh preview. Never force a stale repair plan.",
+                : isFiveMinute
+                ? "Check the support checkout, collection mode and affected UTC slots. Preserve deliberate deletions and pre-launch gaps."
+                : "Review the failed check on the triggering revision.",
               "", "DATA AND SCHEDULING",
               isHistory
                 ? "This is the independent history-download fallback. Progress counts are unavailable here; inspect the private release manifests. A run failure does not prove a VPN cause, and partial uploads may already be safely stored."
@@ -280,7 +285,7 @@ jobs:
             echo "- Failed/cancelled audits keep their own result; no repair was triggered by this notifier."
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$MAKE_EMAIL_ENABLED" != true ]; then
-            echo "Make is disabled on the free plan; the assigned GitHub Issue is the primary alert."
+            echo "Make email is disabled. The assigned GitHub issue is the primary alert."
           elif [ "$EMAIL_REQUIRED" = false ]; then
             echo "Matching outage is already recorded; next email is due on a new incident or after 24 hours."
           elif [ "$EMAIL_OUTCOME" != success ]; then

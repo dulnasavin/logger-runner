@@ -24,7 +24,6 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 env:
   PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
@@ -97,17 +96,22 @@ jobs:
       - name: Load pinned private runner support
         uses: ./.github/actions/runner-support
         with:
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
 
       - name: Verify immutable slot and lane assignment
         env:
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           SLOT_UTC: ${{ inputs.slot_utc }}
           LANE: ${{ inputs.lane }}
           CLAIM_RUN_ID: ${{ inputs.claim_run_id }}
         run: |
           set -euo pipefail
           python scripts/verify_collection_mode.py --require v2
+          # Do not claim or collect slots from the intentional shutdown.
+          jq -e --arg slot "$SLOT_UTC" '(.first_slot_utc | fromdateiso8601) <= ($slot | fromdateiso8601)' config/five_minute_collection.json >/dev/null || {
+            echo "::error::Slot is invalid or earlier than the protected V2 start."
+            exit 1
+          }
           test -n "$PRIVATE_DATA_TOKEN"
           python scripts/crypto_runner_5min_lane_lease.py verify
           path="$(python scripts/crypto_runner_5min_handoff.py path --slot "$SLOT_UTC")"
@@ -133,6 +137,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: write # Dispatch the ordered writer after receipt verification.
     env:
       PRIVATE_CODE_SHA: ${{ needs.validate-invocation.outputs.private_code_sha }}
       FIVE_MINUTE_LANE: ${{ inputs.lane }}
@@ -173,7 +178,7 @@ jobs:
       - name: Load pinned private runner support
         uses: ./.github/actions/runner-support
         with:
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
 
       - name: "02.1 Display production run identity"
         id: stage_02_1_display_production_run_identity
@@ -199,12 +204,12 @@ jobs:
       - name: "03.1 Validate effective private repository tokens"
         id: stage_03_1_validate_effective_private_repository_tokens
         env:
-          PRIVATE_CODE_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_CODE_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
         run: |
           set -euo pipefail
-          test -n "$PRIVATE_CODE_TOKEN" || { echo "❌ PRIVATE_CODE_READ_TOKEN/PRIVATE_REPO_TOKEN missing"; exit 1; }
-          test -n "$PRIVATE_DATA_TOKEN" || { echo "❌ PRIVATE_DATA_WRITE_TOKEN/PRIVATE_REPO_TOKEN missing"; exit 1; }
+          test -n "$PRIVATE_CODE_TOKEN" || { echo "❌ PRIVATE_CODE_READ_TOKEN missing"; exit 1; }
+          test -n "$PRIVATE_DATA_TOKEN" || { echo "❌ PRIVATE_DATA_WRITE_TOKEN missing"; exit 1; }
           echo "✅ Effective private code-read and runtime-data tokens configured"
 
       # ======================================================================
@@ -215,7 +220,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.PRIVATE_REPOSITORY }}
-          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           ref: ${{ env.PRIVATE_CODE_SHA }}
           path: private_logger
           fetch-depth: 1
@@ -240,12 +245,12 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.PRIVATE_REPOSITORY }}
-          token: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           ref: ${{ env.PRIVATE_DATA_BRANCH }}
           path: private_data
           fetch-depth: 1
           # V2 reads only current state and receipt files. Historical CSV
-          # recovery runs in the independent Audit workflow.
+          # recovery runs in maintenance. The coverage audit is read-only.
           sparse-checkout: |
             /csv_state.json
             /provider_incident_state.json
@@ -257,7 +262,7 @@ jobs:
       - name: "04.4 Verify runtime-data branch and copy named state"
         id: stage_04_4_verify_runtime_data_branch_and_copy_named_state
         env:
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
@@ -296,6 +301,7 @@ jobs:
           set -euo pipefail
           LOGGER_DIR="private_logger/Crypto Logger-Private Repo"
           for required in \
+            "$LOGGER_DIR/direct_spot.py" \
             "$LOGGER_DIR/price_logger.py" \
             "$LOGGER_DIR/five_minute_store.py" \
             "$LOGGER_DIR/provider_consensus.py" \
@@ -361,6 +367,7 @@ jobs:
           LOGGER_DIR="private_logger/Crypto Logger-Private Repo"
           RECOVERY_DIR="$LOGGER_DIR/vpn_auth_recovery"
           python -m py_compile \
+            "$LOGGER_DIR/direct_spot.py" \
             "$LOGGER_DIR/price_logger.py" \
             "$LOGGER_DIR/five_minute_store.py" \
             "$LOGGER_DIR/provider_consensus.py" \
@@ -634,6 +641,8 @@ jobs:
       - name: "23.1 Build verified six-hour trusted history snapshot"
         id: history_snapshot
         env:
+          V2_SPOT_FALLBACK: ${{ vars.V2_SPOT_FALLBACK }}
+          V2_CONVERTED_FALLBACK: ${{ vars.V2_CONVERTED_FALLBACK }}
           FIVE_MINUTE_HISTORY_CSV_PATH: ${{ github.workspace }}/private_logger/recent_history.csv
         run: |
           set -euo pipefail
@@ -654,6 +663,8 @@ jobs:
           BINANCE_SECRET_KEY: ${{ secrets.BINANCE_SECRET_KEY }}
           COINBASE_API_KEY_NAME: ${{ secrets.COINBASE_API_KEY_NAME }}
           COINBASE_API_PRIVATE_KEY: ${{ secrets.COINBASE_API_PRIVATE_KEY }}
+          V2_SPOT_FALLBACK: ${{ vars.V2_SPOT_FALLBACK }}
+          V2_CONVERTED_FALLBACK: ${{ vars.V2_CONVERTED_FALLBACK }}
           FIVE_MINUTE_HISTORY_CSV_PATH: ${{ github.workspace }}/private_logger/recent_history.csv
           PROVIDER_REPORT_FILE: ${{ runner.temp }}/provider-report.json
           PROVIDER_EVENT_FILE: ${{ runner.temp }}/provider-event.json
@@ -751,7 +762,7 @@ jobs:
       - name: "26.2 Publish receipt with fast-forward retry"
         id: verify_core
         env:
-          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
           GIT_TERMINAL_PROMPT: "0"
           RECEIPT_REL: ${{ steps.validate_receipt.outputs.receipt_rel }}
         run: |

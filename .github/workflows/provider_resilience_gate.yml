@@ -140,6 +140,54 @@ jobs:
             -c "CREATE DATABASE neon_handoff_test OWNER neon_handoff_test"
           echo "NEON_HANDOFF_TEST_DATABASE_URL=postgresql://neon_handoff_test:${DB_TEST_PASSWORD}@127.0.0.1:5432/neon_handoff_test" >> "$GITHUB_ENV"
 
+      - name: Verify V2 routing and require release regression coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_tests="private_release/Crypto Logger-Private Repo/tests"
+          test -s "$release_tests/test_five_minute_store.py"
+          test -s "$release_tests/test_five_minute_archive.py"
+          for source in private_logger private_release; do
+            logger="$source/Crypto Logger-Private Repo"
+            for component in store archive maintenance gaps outage; do
+              if [[ -f "$logger/five_minute_$component.py" ]]; then
+                test -s "$logger/tests/test_five_minute_$component.py" || {
+                  echo "::error::Missing five-minute regression suite for $component"
+                  exit 1
+                }
+              fi
+            done
+            if [[ -f "$source/binance_history/live_minute_state.py" ]]; then
+              test -s "$source/binance_history/test_live_minute_state.py"
+              python -m unittest discover -s "$source/binance_history" -p 'test_live_minute_state.py'
+            fi
+          done
+          PYTHONPATH=scripts python - <<'PYTHON'
+          import unittest
+          from crypto_runner_5min_handoff import HandoffError, choose_lane
+
+          class RoutingTests(unittest.TestCase):
+              def test_busy_lanes_and_duplicate_dispatch(self):
+                  slot = "2026-12-01T00:05:00Z"
+                  runs = []
+                  inventory = {"workflow_runs": runs}
+                  for lane in ("main", "main2", "main3"):
+                      self.assertEqual(choose_lane(inventory, slot), lane)
+                      runs.append({"status": "queued",
+                                   "display_title": f"Crypto Logger | {lane} | 2026-12-01T00:00:00Z"})
+                  with self.assertRaises(HandoffError):
+                      choose_lane(inventory, slot)
+                  runs.clear()
+                  runs.append({"status": "completed", "display_title": f"Crypto Logger | main | {slot}"})
+                  with self.assertRaises(HandoffError):
+                      choose_lane(inventory, slot)
+                  runs[0] = {"status": "in_progress", "display_title": "unknown"}
+                  with self.assertRaises(HandoffError):
+                      choose_lane(inventory, slot)
+
+          unittest.main()
+          PYTHON
+
       - name: "11 Run complete private regression suite"
         working-directory: private_logger
         shell: bash
