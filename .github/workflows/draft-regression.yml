@@ -52,6 +52,19 @@ jobs:
             triggers = flow["on"] || flow.fetch(true)
             triggers.fetch("schedule").map { |entry| entry.fetch("cron") }.sort
           end
+          prices = %w[binance_history_100 binance_live_102 kraken_live_102].map do |file|
+            Psych.safe_load(File.read(".github/workflows/#{file}.yml"))
+          end
+          pins = prices.map { |flow| flow.fetch("env").fetch("HISTORY_CODE_SHA") }.uniq
+          abort "History and live must share the same pinned handoff" unless pins.size == 1 && /\A[0-9a-f]{40}\z/.match?(pins.first)
+          history = prices.first
+          modes = (history["on"] || history.fetch(true)).dig("workflow_dispatch","inputs","mode","options")
+          abort "Historical extension must be selectable" unless modes.include?("extend")
+          batch = history.dig("jobs","history","steps").find { |s| s.dig("env","HISTORY_MAX_MINUTES") }
+          abort "Kraken batch exceeds its time limit" unless (1..330).cover?(Integer(batch.dig("env","HISTORY_MAX_MINUTES")))
+          %w[binance kraken].each do |exchange|
+            abort "Missing extension route" unless batch.fetch("run").include?("#{exchange}:extend")
+          end
           maintenance = load_flow.call("maintenance")
           Dir.glob(".github/workflows/crypto_runner_5min*.yml").each do |path|
             source = File.read(path)
