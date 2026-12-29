@@ -33,7 +33,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/runner-support
+      - uses: ./.github/actions/csv-support
         with:
           token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
       - name: Verify protected mode and release
@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           python scripts/verify_collection_mode.py --require v2
-          python scripts/validate_release_manifest.py --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
+          python scripts/validate_release_manifest.py --manifest config/csv-release.json --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
           echo "first=$(jq -er .first_slot_utc config/five_minute_collection.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -50,6 +50,13 @@ jobs:
           ref: ${{ steps.release.outputs.private_code_sha }}
           path: private_source
           persist-credentials: false
+      - name: Check release and CSV capabilities before data access
+        env:
+          PIN: ${{ steps.release.outputs.private_code_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$PIN"
+          python private_source/binance_history/csv_preflight.py
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ env.PRIVATE_REPOSITORY }}
