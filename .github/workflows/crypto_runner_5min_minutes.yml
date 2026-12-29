@@ -1,19 +1,12 @@
-name: "Crypto Logger | Independent minute verification and CSV maintenance"
+name: "Crypto Logger | 1m verification and retry"
 on:
   schedule:
     - cron: '47 6 * * *'
-    - cron: '13 9 * * 1-6'
-    - cron: '13 9 * * 0'
-    - cron: '11 1 25-31 * *'
+    - cron: '17 11 * * *'
   workflow_dispatch:
     inputs:
-      operation:
-        type: choice
-        default: verify
-        required: true
-        options: [verify, minute-audit, minute-prepare, minute-repair, minute-deep]
       day:
-        description: Closed UTC day to verify or any date in the maintenance month (YYYY-MM-DD)
+        description: Closed UTC day to verify (YYYY-MM-DD)
         required: true
         type: string
       through:
@@ -32,9 +25,7 @@ jobs:
   verify:
     name: Verify independent minute evidence
     if: >-
-      github.ref == 'refs/heads/main' && vars.FIVE_MINUTE_MINUTES == 'enabled' &&
-      (github.event_name == 'workflow_dispatch' || github.event.schedule == '47 6 * * *' ||
-       vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled')
+      github.ref == 'refs/heads/main' && vars.FIVE_MINUTE_MINUTES == 'enabled'
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     env:
@@ -86,10 +77,10 @@ jobs:
       - name: Verify published exchange bundles in the independent minute store
         env:
           HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
-          DATA_TOKEN: ${{ inputs.operation != 'minute-audit' && secrets.PRIVATE_DATA_WRITE_TOKEN || '' }}
+          DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
           HISTORY_CODE_SHA: ${{ steps.release.outputs.private_code_sha }}
           READY_LOGGER_START: ${{ steps.release.outputs.first }}
-          READY_OPERATION: ${{ inputs.operation || 'verify' }}
+          READY_OPERATION: verify
           CRON: ${{ github.event.schedule }}
           READY_DAY: ${{ inputs.day }}
           READY_END: ${{ inputs.through }}
@@ -103,9 +94,7 @@ jobs:
             export READY_DAY="$(date -u +%F)"
             case "$CRON" in
               '47 6 * * *') export READY_OPERATION=recent READY_DAY="$(date -u -d yesterday +%F)" ;;
-              '13 9 * * 1-6') export READY_OPERATION=minute-repair ;;
-              '13 9 * * 0') export READY_OPERATION=minute-deep ;;
-              '11 1 25-31 * *') export READY_OPERATION=minute-prepare ;;
+              '17 11 * * *') export READY_OPERATION=minute-retry ;;
               *) exit 1 ;;
             esac
           fi
@@ -118,12 +107,7 @@ jobs:
                 [[ "$READY_END" < "$(date -u +%F)" && ! "$READY_END" < "$READY_DAY" ]]
                 export READY_OPERATION=history
               fi ;;
-            minute-audit|minute-prepare|minute-repair|minute-deep)
-              [[ -z "$READY_END" && -z "$READY_PAIR" ]]
-              if [[ "$READY_OPERATION" == minute-audit ]]; then
-                test -z "$DATA_TOKEN"
-                export DATA_TOKEN="$HISTORY_STORAGE_TOKEN"
-              fi ;;
+            minute-retry) [[ "$GITHUB_EVENT_NAME" == schedule ]] ;;
             *) exit 1 ;;
           esac
           test -n "$DATA_TOKEN"
