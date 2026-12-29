@@ -21,7 +21,7 @@ concurrency:
 
 env:
   PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-  HISTORY_CODE_SHA: a0411de1dcb74bb9ceec3dfc350f1fdeca0903a4
+  HISTORY_CODE_SHA: 30b4bb68de835f520aeb880d49394c402257eecd
 
 jobs:
   live:
@@ -30,7 +30,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'schedule' && vars.V2_DAILY_MINUTE_COLLECTION == 'enabled'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 90
     steps:
       - name: Checkout public workflow support
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -56,6 +56,12 @@ jobs:
 
       - name: Verify history and live regression tests
         run: python -m unittest discover -s private_source/binance_history -p 'test_*.py' -q
+
+      - name: Require both complete history traversals for all 102 markets
+        timeout-minutes: 20
+        env:
+          HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+        run: python private_source/binance_history/history_gate.py
 
       - name: Bootstrap managed VPN1 with VPN2 standby
         uses: ./.github/actions/market-live-network
@@ -99,5 +105,3 @@ jobs:
       - name: Remove private source
         if: always()
         run: rm -rf private_source
-
-

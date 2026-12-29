@@ -2,7 +2,7 @@ name: "Crypto Logger | Monthly coin archive"
 
 on:
   schedule:
-    - cron: '31 5 4,5,6 * *'
+    - cron: '31 5 * * *'
   workflow_dispatch:
     inputs:
       year:
@@ -31,7 +31,7 @@ jobs:
     env:
       PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
       DATA_BRANCH: runtime-data
-      HISTORY_CODE_SHA: b21a3f86ec6461a4071711574842ba7a9aec5d70
+      HISTORY_CODE_SHA: 30b4bb68de835f520aeb880d49394c402257eecd
       ARCHIVE_YEAR: ${{ inputs.year }}
       ARCHIVE_MONTH: ${{ inputs.month }}
     steps:
@@ -102,7 +102,15 @@ jobs:
           path: private_data
           persist-credentials: false
 
+      - name: Select eligible unpublished month including older gaps
+        id: backlog
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+        run: python minute_source/binance_history/archive_backlog.py
+
       - name: Build, upload, download and verify every coin
+        if: github.event_name == 'workflow_dispatch' || steps.backlog.outputs.due == 'yes'
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
           FIRST_SLOT_UTC: ${{ steps.mode.outputs.first_slot_utc }}

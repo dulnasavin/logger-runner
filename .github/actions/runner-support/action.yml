@@ -23,7 +23,7 @@ runs:
       with:
         repository: dulnasavin/Repository-name-crypto-tracker-Private-Yes
         token: ${{ inputs.token }}
-        ref: 6ae1e3d8e46525004750666d8f97c1cb4a65faac
+        ref: 88cbcbead4c6cb4ff8a7e73896fcd2f4cac5b246
         path: private_runner_support
         sparse-checkout: runner-support
         persist-credentials: false

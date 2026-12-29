@@ -32,7 +32,7 @@ concurrency:
 
 env:
   PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-  HISTORY_CODE_SHA: a0411de1dcb74bb9ceec3dfc350f1fdeca0903a4
+  HISTORY_CODE_SHA: 30b4bb68de835f520aeb880d49394c402257eecd
   MAKE_EMAIL_ENABLED: "false"
 
 jobs:
@@ -79,6 +79,22 @@ jobs:
             *) echo 'Unsupported exchange/mode combination' >&2; exit 2 ;;
           esac
 
+      - name: Save Kraken stage evidence after full traversal
+        if: success() && inputs.exchange == 'kraken' && inputs.mode != 'plan'
+        env:
+          HISTORY_REPORT_PATH: ${{ runner.temp }}/history-status.json
+          HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+        run: python private_source/binance_history/history_gate.py receipt
+
+      - name: Retain sanitized checkpoint
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: history-progress-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/history-status.json
+          if-no-files-found: warn
+          retention-days: 90
+
       - name: Send history batch email
         id: history_email
         if: always() && steps.private_code.outcome == 'success' && inputs.exchange == 'binance' && env.MAKE_EMAIL_ENABLED == 'true'
@@ -107,10 +123,14 @@ jobs:
               data=json.loads(path.read_text(encoding='utf-8'))
               fields=[('Status','status'),('Market','pair'),('Market index','market_index'),
                       ('Batch end UTC','end'),('Month','month'),('Next uncommitted UTC minute','next_uncommitted_minute_utc'),
-                      ('Reason','reason'),('Error code','error_code')]
+                      ('Exchange','exchange'),('Stage','stage'),('Operation','mode'),
+                      ('Markets traversed','completed_markets'),('Total markets','total_markets'),
+                      ('Elapsed seconds','elapsed_seconds'),('Updated UTC','updated_utc'),
+                      ('Counts','counts'),('Upload budget','upload_limit'),
+                      ('Reason','reason'),('Error code','error_code'),('Error type','error_type'),('Resume','resume')]
               lines=['## Market history checkpoint','','| Field | Value |','| --- | --- |']
               for title,key in fields:
-                  value=str(data.get(key) or '-').replace('|','/')
+                  value=str(data.get(key) if data.get(key) is not None else '-').replace('|','/')
                   lines.append(f'| {title} | {value} |')
               with summary.open('a',encoding='utf-8') as out:
                   out.write('\n'.join(lines)+'\n')
