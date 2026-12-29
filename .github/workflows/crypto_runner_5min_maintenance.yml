@@ -86,7 +86,7 @@ jobs:
                   if match or asset or proof:
                       months.add((match or asset or proof)[1].replace("/", "-"))
               tasks = [{"op":"baseline-repair","month":""}]
-              if op == "weekly-maintain" and current not in months:
+              if current not in months:
                   tasks.append({"op":"prepare","month":current})
               tasks.extend({"op":"repair","month":m} for m in sorted(months,reverse=True))
           if len(tasks) > 250:
@@ -112,14 +112,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: ./.github/actions/runner-support
+      - uses: ./.github/actions/csv-support
         with:
           token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
       - name: Validate pin and scope
         id: release
         run: |
           set -euo pipefail
-          python scripts/validate_release_manifest.py --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
+          python scripts/validate_release_manifest.py --manifest config/csv-release.json --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
           case "$OP" in
             baseline-audit|baseline-repair)
               test -z "$MONTH"
@@ -150,6 +150,13 @@ jobs:
           ref: ${{ steps.release.outputs.private_code_sha }}
           path: private_source
           persist-credentials: false
+      - name: Check release and CSV capabilities before data access
+        env:
+          PIN: ${{ steps.release.outputs.private_code_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$PIN"
+          python private_source/binance_history/csv_preflight.py
       - name: Load frozen migration files for baseline operations
         if: startsWith(env.OP, 'baseline-')
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -180,6 +187,7 @@ jobs:
           persist-credentials: false
       - name: Validate and replay against latest private snapshot
         env:
+          DEEP: ${{ github.event.schedule == '17 4 * * 0' || inputs.operation == 'weekly-maintain' }}
           FIRST: ${{ steps.release.outputs.first_slot }}
           PIN: ${{ steps.release.outputs.private_code_sha }}
           HISTORY_STORAGE_TOKEN: ${{ (env.OP == 'repair' || env.OP == 'prepare') && secrets.PRIVATE_CODE_READ_TOKEN || '' }}
@@ -245,6 +253,12 @@ jobs:
             if (( code != 0 )); then
               echo "::error::Audit detected differences. Check source health before running repair for the same scope."
               exit "$code"
+            fi
+            if jq -e '(.missing_closed_coin_slots // 0) > 0' "$RUNNER_TEMP/ready-result.json" >/dev/null; then
+              echo "::warning::Closed slots lack original observations. Check coverage and recovery evidence."
+            fi
+            if [[ "$DEEP" == true && ( "$OP" == repair || "$OP" == prepare ) ]]; then
+              env -u WRITE_TOKEN -u GIT_ASKPASS -u HISTORY_STORAGE_TOKEN python "$script" audit --month "$MONTH" --first-slot "$FIRST" > "$RUNNER_TEMP/weekly-readback.json"
             fi
             if jq -e '(.pending_receipts // 0) > 0' "$RUNNER_TEMP/ready-result.json" >/dev/null; then
               echo "::warning::Unapplied receipts remain. Reconcile the ordered writer and repeat the month audit."
