@@ -81,8 +81,11 @@ jobs:
           end
           archive = load_flow.call("archive")
           writer = load_flow.call("writer")
-          abort "Unexpected CSV schedule" unless scheduled.call(maintenance) == ["23 2 * * *", "17 4 * * 0", "41 1 25-31 * *"].sort
-          abort "Unexpected closeout schedule" unless scheduled.call(archive) == ["31 5 3,4,5 * *"]
+          abort "Unexpected CSV schedule" unless scheduled.call(maintenance) == ["23 2 * * *", "17 4 * * 0", "41 1 25-31 * *", "31 5 3,4,5 * *", "11 10 * * 0"].sort
+          abort "Publication must be internal" unless (archive["on"] || archive.fetch(true)).keys == ["workflow_call"]
+          abort "Publication must isolate failures" unless maintenance.dig("jobs","publish","strategy","fail-fast") == false
+          abort "Missing read-only minute audit" unless maintenance.dig("jobs","minutes","steps").last.dig("env","DATA_TOKEN").include?("inputs.operation != 'audit'")
+          abort "Missing scheduled retry" unless scheduled.call(load_flow.call("minutes")).include?("17 11 * * *")
           audit = load_flow.call("gap_audit")
           followup = writer.fetch("jobs").fetch("followup")
           abort "Follow-up must depend on a successful write" unless followup["needs"] == "write" &&
