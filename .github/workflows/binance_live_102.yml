@@ -54,6 +54,16 @@ jobs:
         with:
           python-version: '3.13'
 
+      - name: Check pinned exchange recovery entry point
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$HISTORY_CODE_SHA"
+          cd private_source/binance_history
+          for module in live.py live_network.py live_minute_state.py live_coverage.py; do
+            test -s "$module"
+            python -m py_compile "$module"
+          done
+
       - name: Verify history and live regression tests
         run: python -m unittest discover -s private_source/binance_history -p 'test_*.py' -q
 
@@ -99,5 +109,3 @@ jobs:
       - name: Remove private source
         if: always()
         run: rm -rf private_source
-
-
