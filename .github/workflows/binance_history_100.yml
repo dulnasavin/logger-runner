@@ -32,7 +32,7 @@ concurrency:
 
 env:
   PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-  HISTORY_CODE_SHA: e2c1e6dac285bdce6e59b19e9d009c5c57e2fa0b
+  HISTORY_CODE_SHA: 384af7ec96c5ae08161e07d0ad433b5327b822b8
   MAKE_EMAIL_ENABLED: "false"
 
 jobs:
@@ -112,6 +112,7 @@ jobs:
           HISTORY_MODE: ${{ inputs.mode || 'download' }}
           HISTORY_MAX_FILES: ${{ inputs.max_files || '10000' }}
           HISTORY_MAX_MINUTES: '330'
+          HISTORY_QUOTA_WAIT: 'enabled'
           HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
         shell: bash
         run: |
@@ -167,17 +168,20 @@ jobs:
           if path.exists():
               data=json.loads(path.read_text(encoding='utf-8'))
               fields=[('Status','status'),('Market','pair'),('Market index','market_index'),
-                      ('Batch end UTC','end'),('Month','month'),('Next uncommitted UTC minute','next_uncommitted_minute_utc'),
-                      ('Stage','stage'),('Reason','reason'),('Error code','error_code')]
+                      ('Batch end UTC','end'),('Period UTC','month'),('Next uncommitted UTC minute','next_uncommitted_minute_utc'),
+                      ('Completed markets','completed_markets'),('Service','service'),
+                      ('Requests left','requests_remaining'),('Reset UTC','reset_utc'),
+                      ('Retry seconds','retry_after_seconds'),('Stage','stage'),('Reason','reason'),('Error code','error_code')]
               lines=['## Market history checkpoint','','| Field | Value |','| --- | --- |']
-              allowed_stages = {'github_release','github_upload','binance_completion_gate','configuration',
+              allowed_stages = {'github_storage_setup','github_dispute_inventory','github_failed_upload_recovery',
+                                'github_day_check','github_release','github_upload','binance_completion_gate','configuration',
                                 'binance_checksum_download','binance_archive_download','archive_validation',
                                 'canonical_continuation','market_discovery','q3_archive_import','trade_reconstruction'}
               stage = data.get('stage')
               if stage in allowed_stages:
                   print(f'History checkpoint stage: {stage}')
               for title,key in fields:
-                  value=str(data.get(key) or '-').replace('|','/')
+                  value=str(data.get(key) if data.get(key) not in (None,'') else '-').replace('|','/')
                   lines.append(f'| {title} | {value} |')
               with summary.open('a',encoding='utf-8') as out:
                   out.write('\n'.join(lines)+'\n')
