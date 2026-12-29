@@ -31,7 +31,7 @@ jobs:
     env:
       PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
       DATA_BRANCH: runtime-data
-      HISTORY_CODE_SHA: 30b4bb68de835f520aeb880d49394c402257eecd
+      HISTORY_CODE_SHA: 91e2ed5a7e6eb43c082a98a6750ded8686b75c71
       ARCHIVE_YEAR: ${{ inputs.year }}
       ARCHIVE_MONTH: ${{ inputs.month }}
     steps:
