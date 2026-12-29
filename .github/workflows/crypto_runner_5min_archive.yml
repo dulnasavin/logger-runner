@@ -2,7 +2,7 @@ name: "Crypto Logger | Monthly coin archive"
 
 on:
   schedule:
-    - cron: '31 5 3,4,5 * *'
+    - cron: '31 5 4,5,6 * *'
   workflow_dispatch:
     inputs:
       year:
@@ -27,10 +27,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || vars.FIVE_MINUTE_ARCHIVE_AUTOMATION == 'enabled'
     name: Verify and publish monthly coin assets
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 300
     env:
       PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
       DATA_BRANCH: runtime-data
+      HISTORY_CODE_SHA: b21a3f86ec6461a4071711574842ba7a9aec5d70
       ARCHIVE_YEAR: ${{ inputs.year }}
       ARCHIVE_MONTH: ${{ inputs.month }}
     steps:
@@ -83,6 +84,15 @@ jobs:
           path: private_source
           persist-credentials: false
 
+      - name: Checkout pinned independent minute archive checks
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: ${{ env.HISTORY_CODE_SHA }}
+          path: minute_source
+          persist-credentials: false
+
       - name: Checkout private runtime-data snapshot
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -99,6 +109,12 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$GH_TOKEN"
+          month_start="${ARCHIVE_YEAR}-${ARCHIVE_MONTH}-01"
+          eligible=$(date -u -d "$month_start +1 month +3 days" +%s)
+          if (( $(date -u +%s) < eligible )); then
+            echo "::error::Wait 72 hours after UTC month close before publishing"
+            exit 1
+          fi
           source_dir="$GITHUB_WORKSPACE/private_source/Crypto Logger-Private Repo"
           test -s "$source_dir/five_minute_archive.py"
           test -s private_data/five_minute/partition_manifest.json
@@ -110,7 +126,12 @@ jobs:
             --root private_data/five_minute --destination "$archive" \
             --year "$ARCHIVE_YEAR" --month "$(expr "$ARCHIVE_MONTH" + 0)" \
             --first-slot-utc "$FIRST_SLOT_UTC"
+          jq -e '.missing_symbols == 0 and .gaps == {}' "$archive/manifest.json" >/dev/null || {
+            echo "::error::Missing five-minute observations block publication"
+            exit 1
+          }
           python scripts/crypto_runner_5min_release.py stage --archive "$archive" --directory "$staged"
+          HISTORY_STORAGE_TOKEN="$GH_TOKEN" python minute_source/binance_history/ready_publish.py
           metadata="$(python scripts/crypto_runner_5min_release.py metadata --archive "$archive")"
           generation="$(jq -r .generation <<< "$metadata")"
           status="$(jq -r .status <<< "$metadata")"
