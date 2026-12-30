@@ -32,7 +32,7 @@ concurrency:
 
 env:
   PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-  HISTORY_CODE_SHA: e2c1e6dac285bdce6e59b19e9d009c5c57e2fa0b
+  HISTORY_CODE_SHA: 384af7ec96c5ae08161e07d0ad433b5327b822b8
   MAKE_EMAIL_ENABLED: "false"
 
 jobs:
@@ -41,6 +41,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     steps:
+      - name: Checkout public workflow support
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
       - name: Checkout pinned private history code
         id: private_code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -51,7 +56,7 @@ jobs:
           path: private_source
           sparse-checkout: |
             binance_history
-            Crypto Logger-Private Repo/vpn_auth_recovery
+            Crypto Logger-Private Repo
           fetch-depth: 1
           persist-credentials: false
 
@@ -60,13 +65,54 @@ jobs:
         with:
           python-version: '3.13'
 
+      - name: Validate pinned network recovery offline
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$HISTORY_CODE_SHA"
+          python -m unittest discover -s private_source/binance_history -p 'test_live_network.py' -q
+
+      - name: Bootstrap managed VPN1 with VPN2 standby
+        uses: ./.github/actions/market-live-network
+        with:
+          vpn1_config: ${{ secrets.VPNBOOK_CONFIG }}
+          vpn1_username: ${{ secrets.VPNBOOK_USERNAME }}
+          vpn1_password: ${{ secrets.VPNBOOK_PASSWORD }}
+          vpn2_config: ${{ secrets.VPN2_CONFIG }}
+          vpn2_username: ${{ secrets.VPN2_USERNAME }}
+          vpn2_password: ${{ secrets.VPN2_PASSWORD }}
+          secret_update_token: ${{ secrets.VPN_SECRET_UPDATE_TOKEN }}
+
+      - name: Check GitHub API allowance before storage access
+        if: inputs.mode != 'plan'
+        timeout-minutes: 9
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2; do
+            quota=$(gh api rate_limit --jq '.resources.core | [.remaining, .limit, .reset] | @tsv')
+            read -r left total reset <<< "$quota"
+            [[ "$left" =~ ^[0-9]+$ && "$total" =~ ^[0-9]+$ && "$reset" =~ ^[0-9]+$ ]]
+            until_utc=$(date -u -d "@$reset" +%FT%TZ)
+            echo "GitHub core requests remaining $left of $total. Reset $until_utc." | tee -a "$GITHUB_STEP_SUMMARY"
+            if (( left > 0 )); then break; fi
+            delay=$((reset - $(date -u +%s) + 2))
+            if (( attempt == 2 || delay > 420 || delay < 1 )); then
+              echo "::error::GitHub core quota exhausted. Resume after $until_utc. No collection started."
+              exit 1
+            fi
+            sleep "$delay"
+          done
+
       - name: Plan or resume private dataset releases
         env:
           HISTORY_REPORT_PATH: ${{ runner.temp }}/history-status.json
+          PYTHONPATH: ${{ github.workspace }}/private_source/Crypto Logger-Private Repo
           HISTORY_EXCHANGE: ${{ inputs.exchange || 'binance' }}
           HISTORY_MODE: ${{ inputs.mode || 'download' }}
           HISTORY_MAX_FILES: ${{ inputs.max_files || '10000' }}
           HISTORY_MAX_MINUTES: '330'
+          HISTORY_QUOTA_WAIT: 'enabled'
           HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
         shell: bash
         run: |
@@ -85,6 +131,15 @@ jobs:
           HISTORY_REPORT_PATH: ${{ runner.temp }}/history-status.json
           HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
         run: python private_source/binance_history/history_gate.py receipt
+
+      - name: Stop managed network and clear runtime credentials
+        if: always()
+        run: |
+          if [ -d "${RUNNER_TEMP}/network-manager" ] && [ -d private_source ]; then
+            python "private_source/Crypto Logger-Private Repo/s2_network_manager.py" reset || \
+              echo '::warning::S2 reset failed; runner teardown must stop the tunnel'
+          fi
+          rm -rf "${RUNNER_TEMP}/vpn-runtime"
 
       - name: Send history batch email
         id: history_email
@@ -113,11 +168,20 @@ jobs:
           if path.exists():
               data=json.loads(path.read_text(encoding='utf-8'))
               fields=[('Status','status'),('Market','pair'),('Market index','market_index'),
-                      ('Batch end UTC','end'),('Month','month'),('Next uncommitted UTC minute','next_uncommitted_minute_utc'),
-                      ('Reason','reason'),('Error code','error_code')]
+                      ('Batch end UTC','end'),('Period UTC','month'),('Next uncommitted UTC minute','next_uncommitted_minute_utc'),
+                      ('Completed markets','completed_markets'),('Service','service'),
+                      ('Requests left','requests_remaining'),('Reset UTC','reset_utc'),
+                      ('Retry seconds','retry_after_seconds'),('Stage','stage'),('Reason','reason'),('Error code','error_code')]
               lines=['## Market history checkpoint','','| Field | Value |','| --- | --- |']
+              allowed_stages = {'github_storage_setup','github_dispute_inventory','github_failed_upload_recovery',
+                                'github_day_check','github_release','github_upload','binance_completion_gate','configuration',
+                                'binance_checksum_download','binance_archive_download','archive_validation',
+                                'canonical_continuation','market_discovery','q3_archive_import','trade_reconstruction'}
+              stage = data.get('stage')
+              if stage in allowed_stages:
+                  print(f'History checkpoint stage: {stage}')
               for title,key in fields:
-                  value=str(data.get(key) or '-').replace('|','/')
+                  value=str(data.get(key) if data.get(key) not in (None,'') else '-').replace('|','/')
                   lines.append(f'| {title} | {value} |')
               with summary.open('a',encoding='utf-8') as out:
                   out.write('\n'.join(lines)+'\n')
