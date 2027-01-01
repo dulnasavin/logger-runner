@@ -12,6 +12,10 @@ on:
       through:
         description: Optional inclusive last closed UTC day for historical verification
         type: string
+      cycle:
+        description: Reuse the same identifier and inputs to resume a monthly import
+        type: string
+        required: false
       pair:
         description: Optional roster pair, for example BTCUSDT
         type: string
@@ -84,6 +88,7 @@ jobs:
           CRON: ${{ github.event.schedule }}
           READY_DAY: ${{ inputs.day }}
           READY_END: ${{ inputs.through }}
+          READY_CYCLE: ${{ inputs.cycle }}
           READY_PAIR: ${{ inputs.pair }}
           V2_MINUTES_ONLY: enabled
           GIT_TERMINAL_PROMPT: '0'
