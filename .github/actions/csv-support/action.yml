@@ -15,7 +15,7 @@ runs:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       with:
         repository: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-        ref: 1b9ea3747cab37308bf7b0c0b044b2140566093e
+        ref: 302feaa223355e5b2bb6a5cf4bdd547e737830de
         token: ${{ inputs.token }}
         sparse-checkout: /runner-support/config/csv-release.json
         sparse-checkout-cone-mode: false

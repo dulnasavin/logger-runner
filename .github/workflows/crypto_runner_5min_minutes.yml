@@ -1,4 +1,4 @@
-name: "Crypto Logger | 1m verification and retry"
+name: "Crypto Logger | Binance 1m archive checks and retry"
 on:
   schedule:
     - cron: '47 6 * * *'
@@ -23,7 +23,7 @@ concurrency:
   queue: max
 jobs:
   verify:
-    name: Verify independent minute evidence
+    name: Check official Binance minute archives
     if: >-
       github.ref == 'refs/heads/main' && vars.FIVE_MINUTE_MINUTES == 'enabled'
     runs-on: ubuntu-24.04
