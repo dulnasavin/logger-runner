@@ -1,0 +1,340 @@
+name: "Crypto Logger | Ordered receipt writer"
+run-name: "Crypto Logger | Writer | ${{ inputs.receipt_path || 'reconcile' }}"
+
+on:
+  schedule:
+    - cron: '21 * * * *'
+  workflow_dispatch:
+    inputs:
+      receipt_path:
+        description: "Receipt path; leave blank to reconcile up to 50 pending receipts"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crypto-five-minute-writer
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  mode:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      enabled: ${{ steps.mode.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Load pinned private runner support
+        uses: ./.github/actions/runner-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+
+      - name: Check protected collection mode
+        id: mode
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] && python scripts/verify_collection_mode.py --require legacy; then
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+          else
+            python scripts/verify_collection_mode.py --require v2
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  write:
+    needs: mode
+    if: needs.mode.outputs.enabled == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
+      DATA_BRANCH: runtime-data
+      RECEIPT_REL: ${{ inputs.receipt_path }}
+    steps:
+      - name: Validate protected invocation and receipt path
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main"
+          if test -n "$RECEIPT_REL"; then
+            [[ "$RECEIPT_REL" =~ ^inbox/[0-9]{4}/(0[1-9]|1[0-2])/(0[1-9]|[12][0-9]|3[01])/[0-2][0-9][0-5][0-9]-(main|main2|main3)-[0-9]{1,20}\.json$ ]]
+          fi
+
+      - name: Checkout public release authority
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Load pinned private runner support
+        uses: ./.github/actions/runner-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+
+      - name: Select pinned private source
+        id: release
+        run: >-
+          python scripts/validate_release_manifest.py
+          --mode execute
+          --capability logger
+          --github-output "$GITHUB_OUTPUT"
+
+      - name: Checkout immutable source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: ${{ steps.release.outputs.private_code_sha }}
+          path: private_source
+          sparse-checkout: |
+            /Crypto Logger-Private Repo/
+            /binance_history/coins100.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Checkout runtime data
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: ${{ env.DATA_BRANCH }}
+          path: private_data
+          sparse-checkout: |
+            /csv_state.json
+            /provider_incident_state.json
+            /five_minute/partition_manifest.json
+            /five_minute/provider_events/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Apply receipt and publish one fast-forward commit
+        env:
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          python scripts/verify_collection_mode.py --require v2
+          first_slot="$(jq -er '.first_slot_utc' config/five_minute_collection.json)"
+          SCRIPT="$GITHUB_WORKSPACE/private_source/Crypto Logger-Private Repo/five_minute_store.py"
+          test -s "$SCRIPT"
+          ASKPASS="${RUNNER_TEMP}/five-minute-writer-askpass"
+          trap 'rm -f "$ASKPASS"' EXIT
+          printf '%s\n' '#!/bin/sh' \
+            'case "$1" in' \
+            '  *Username*) printf "%s\\n" "x-access-token" ;;' \
+            '  *Password*) printf "%s\\n" "$PRIVATE_DATA_TOKEN" ;;' \
+            '  *) exit 1 ;;' \
+            'esac' > "$ASKPASS"
+          chmod 700 "$ASKPASS"
+          export GIT_ASKPASS="$ASKPASS"
+          cd private_data
+          test "$(git branch --show-current)" = "$DATA_BRANCH"
+          git config user.name github-actions
+          git config user.email actions@github.com
+          if [[ -n "$RECEIPT_REL" ]]; then
+            day="${RECEIPT_REL#inbox/}"
+            day="${day%/*}"
+            git sparse-checkout add --no-cone "/five_minute/inbox/$day/" "/five_minute/ledger/$day/"
+          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            # Today and the two preceding UTC dates cover at least 48 hours.
+            # Manual reconciliation without a receipt path still checks all dates.
+            sparse_days=()
+            for offset in 0 1 2; do
+              day="$(date -u -d "$offset days ago" +%Y/%m/%d)"
+              sparse_days+=("/five_minute/inbox/$day/" "/five_minute/ledger/$day/")
+            done
+            git sparse-checkout add --no-cone "${sparse_days[@]}"
+          else
+            git sparse-checkout add --no-cone /five_minute/inbox/ /five_minute/ledger/
+          fi
+          for attempt in 1 2 3 4 5; do
+            git fetch origin "$DATA_BRANCH"
+            git reset --hard FETCH_HEAD
+            test -s five_minute/partition_manifest.json || {
+              echo "::error::Verified legacy migration is required before writer activation"
+              exit 1
+            }
+            paths=()
+            if test -n "$RECEIPT_REL"; then
+              test -s "five_minute/$RECEIPT_REL"
+              paths+=("five_minute/$RECEIPT_REL")
+            else
+              pending_json="$(python "$SCRIPT" pending --root five_minute)"
+              pending_count="$(jq -er 'if type == "array" then length else error("invalid backlog") end' <<< "$pending_json")"
+              mapfile -t pending < <(jq -r '.[:50][]' <<< "$pending_json")
+              if (( pending_count > 50 )); then
+                echo "::warning::$pending_count unapplied receipts in scope. This run handles up to 50; run manual reconciliation for older backlog."
+              fi
+              for relative in "${pending[@]}"; do
+                paths+=("five_minute/$relative")
+              done
+              if test "${#paths[@]}" -eq 0; then
+                echo "No pending receipts"
+                exit 0
+              fi
+            fi
+            args=()
+            for file in "${paths[@]}"; do
+              jq -e --arg first "$first_slot" '(.slot_utc | fromdateiso8601) >= ($first | fromdateiso8601)' "$file" >/dev/null || {
+                echo "::error::Receipt slot is invalid or earlier than the protected V2 start."
+                exit 1
+              }
+              args+=(--receipt "$file")
+            done
+            python "$SCRIPT" apply --root five_minute --state csv_state.json "${args[@]}"
+            git add -- five_minute provider_incident_state.json
+            changed="$(git diff --cached --name-only)"
+            if test -z "$changed"; then
+              echo "Receipt already applied and committed"
+              exit 0
+            fi
+            if printf '%s\n' "$changed" | grep -Ev '^(five_minute/|provider_incident_state[.]json$)'; then
+              echo "::error::Unexpected writer path"
+              exit 1
+            fi
+            git commit -m "Apply five-minute receipt ${RECEIPT_REL}"
+            if git push origin "HEAD:$DATA_BRANCH"; then
+              local_sha="$(git rev-parse HEAD)"
+              git fetch origin "$DATA_BRANCH"
+              git merge-base --is-ancestor "$local_sha" FETCH_HEAD
+              echo "Verified runtime-data commit: $local_sha" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Concurrent update; replaying against latest runtime-data"
+            sleep 2
+          done
+          echo "::error::Writer could not publish after five safe retries"
+          exit 1
+
+      - name: Wake the private notification worker after publication
+        if: success() && vars.FIVE_MINUTE_PRIVATE_ALERTS == 'enabled'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! jq -e '.pending_notification.event_id // empty' private_data/provider_incident_state.json >/dev/null; then exit 0; fi
+          gh api --method POST "repos/$PRIVATE_REPOSITORY/dispatches" -f event_type=five-minute-notices
+
+  followup:
+    name: Request independent checks after a successful write
+    needs: write
+    if: >-
+      github.ref == 'refs/heads/main' && needs.write.result == 'success' &&
+      (vars.FIVE_MINUTE_AUDIT_AUTOMATION == 'enabled' || vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write # Dispatch only. No checkout, repository credentials or receipt input.
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Queue quick gap audit
+        id: quick
+        if: vars.FIVE_MINUTE_AUDIT_AUTOMATION == 'enabled'
+        run: gh workflow run crypto_runner_5min_gap_audit.yml --ref main -f scope=quick
+      - name: Sync directly if quick audit is disabled or dispatch failed
+        if: "!cancelled() && steps.quick.outcome != 'success' && vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled'"
+        run: gh workflow run crypto_runner_5min_maintenance.yml --ref main -f operation=sync
+
+  continuity:
+    name: Hourly fallback after durable receipt storage
+    needs: write
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name == 'schedule' &&
+      needs.write.result == 'success' && vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled'
+    concurrency:
+      group: ready-data-ordered-writer
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
+      OP: sync
+      INTERVAL: 5m
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/csv-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+      - name: Validate pin and scope
+        id: release
+        run: |
+          set -euo pipefail
+          python scripts/validate_release_manifest.py --manifest config/csv-release.json --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
+          MONTH=$(date -u +%Y-%m)
+          echo "MONTH=$MONTH" >> "$GITHUB_ENV"
+          case "$OP" in
+            baseline-audit|baseline-repair)
+              test -z "$MONTH"
+              printf '%s\n' 'paths<<ENDPATHS' '/five_minute/prices/' '/five_minute/history_seed.csv' 'ENDPATHS' >> "$GITHUB_OUTPUT";;
+            prepare|repair|audit|sync)
+              python scripts/verify_collection_mode.py --require v2
+              first=$(jq -er '.first_slot_utc | select(type=="string")' config/five_minute_collection.json)
+              [[ "$first" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z$ ]]
+              [[ "$MONTH" =~ ^20[0-9]{2}-(0[1-9]|1[0-2])$ ]]
+              dir="${MONTH/-//}"
+              printf '%s\n' 'paths<<ENDPATHS' "/five_minute/prices/*/$dir.csv" \
+                "/five_minute/audit/$MONTH-??.json" "/data/ready/1m/$dir/manifest.json" "/five_minute/ledger/$dir/" "/five_minute/inbox/$dir/" \
+                "/five_minute/ready_index/$MONTH.json" "/five_minute/ready_registry/$MONTH.json" "/five_minute/recovery/$MONTH/" "/data/ready/5m/$dir/" 'ENDPATHS' >> "$GITHUB_OUTPUT"
+              if [[ "$INTERVAL" == 1m ]]; then
+                echo "minute_path=/data/ready/1m/$dir/" >> "$GITHUB_OUTPUT"
+              fi
+              for offset in "-1 day" "+1 month"; do
+                edge=$(date -u -d "$MONTH-01 $offset" +%Y/%m/%d)
+                printf '%s\n' "/data/ready/1m/${edge%/*}/manifest.json" "/five_minute/ledger/$edge/" "/five_minute/inbox/$edge/" >> "$GITHUB_OUTPUT.edge"
+              done
+              echo "edges<<END" >> "$GITHUB_OUTPUT"
+              cat "$GITHUB_OUTPUT.edge" >> "$GITHUB_OUTPUT"
+              echo "END" >> "$GITHUB_OUTPUT"
+              echo "first_slot=$first" >> "$GITHUB_OUTPUT";;
+            *) exit 1;;
+          esac
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: ${{ steps.release.outputs.private_code_sha }}
+          path: private_source
+          persist-credentials: false
+      - name: Check release and CSV capabilities before data access
+        env:
+          PIN: ${{ steps.release.outputs.private_code_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$PIN"
+          python private_source/binance_history/csv_preflight.py
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: runtime-data
+          path: private_data
+          fetch-depth: 0
+          sparse-checkout: |
+            /csv_state.json
+            /.price_log.csv.transaction.json
+            /five_minute/partition_manifest.json
+            ${{ steps.release.outputs.minute_path }}
+            ${{ steps.release.outputs.paths }}
+            ${{ steps.release.outputs.edges }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Rebuild current CSVs from committed receipts when needed
+        env:
+          FIRST: ${{ steps.release.outputs.first_slot }}
+          GH_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd private_data
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git config credential.https://github.com.helper '!gh auth git-credential'
+          python ../private_source/binance_history/csv_emergency.py

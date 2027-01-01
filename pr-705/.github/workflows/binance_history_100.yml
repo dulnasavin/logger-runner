@@ -1,0 +1,137 @@
+name: Market History | 102 Markets
+run-name: Market History | ${{ inputs.mode || 'download' }} | batch ${{ github.run_number }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      exchange:
+        description: Select the exchange to import
+        type: choice
+        options: [binance, kraken]
+        default: binance
+        required: true
+      mode:
+        description: Use download for base history, q3 for Kraken Q3, then extend through 2026-12-28 UTC
+        type: choice
+        options: [plan, download, extend, q3]
+        default: download
+        required: true
+      max_files:
+        description: Maximum new private file uploads in this batch (1 to 10000)
+        type: string
+        default: '10000'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-data-${{ inputs.exchange || 'binance' }}-102
+  cancel-in-progress: false
+  queue: max
+
+env:
+  PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
+  HISTORY_CODE_SHA: e2c1e6dac285bdce6e59b19e9d009c5c57e2fa0b
+  MAKE_EMAIL_ENABLED: "false"
+
+jobs:
+  history:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - name: Checkout pinned private history code
+        id: private_code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          ref: ${{ env.HISTORY_CODE_SHA }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          path: private_source
+          sparse-checkout: |
+            binance_history
+            Crypto Logger-Private Repo/vpn_auth_recovery
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+
+      - name: Plan or resume private dataset releases
+        env:
+          HISTORY_REPORT_PATH: ${{ runner.temp }}/history-status.json
+          HISTORY_EXCHANGE: ${{ inputs.exchange || 'binance' }}
+          HISTORY_MODE: ${{ inputs.mode || 'download' }}
+          HISTORY_MAX_FILES: ${{ inputs.max_files || '10000' }}
+          HISTORY_MAX_MINUTES: '330'
+          HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+        shell: bash
+        run: |
+          case "$HISTORY_EXCHANGE:$HISTORY_MODE" in
+            binance:plan|binance:download) python private_source/binance_history/run.py ;;
+            binance:extend) python private_source/binance_history/extension.py ;;
+            kraken:plan) python private_source/binance_history/kraken_extension.py ;;
+            kraken:download) python private_source/binance_history/kraken_run.py ;;
+            kraken:q3|kraken:extend) python private_source/binance_history/kraken_extension.py ;;
+            *) echo 'Unsupported exchange/mode combination' >&2; exit 2 ;;
+          esac
+
+      - name: Save Kraken stage evidence after full traversal
+        if: success() && inputs.exchange == 'kraken' && inputs.mode != 'plan'
+        env:
+          HISTORY_REPORT_PATH: ${{ runner.temp }}/history-status.json
+          HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+        run: python private_source/binance_history/history_gate.py receipt
+
+      - name: Send history batch email
+        id: history_email
+        if: always() && steps.private_code.outcome == 'success' && inputs.exchange == 'binance' && env.MAKE_EMAIL_ENABLED == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          HISTORY_REPORT_PATH: ${{ runner.temp }}/history-status.json
+          ALERT_MAKE_WEBHOOK_URL: ${{ secrets.ALERT_MAKE_WEBHOOK_URL }}
+          ALERT_MAKE_API_KEY: ${{ secrets.ALERT_MAKE_API_KEY }}
+        run: timeout --kill-after=5s 45s python private_source/binance_history/notify.py
+
+      - name: Show history checkpoint
+        if: always() && steps.private_code.outcome == 'success'
+        env:
+          HISTORY_EMAIL_OUTCOME: ${{ steps.history_email.outcome }}
+          HISTORY_REPORT_PATH: ${{ runner.temp }}/history-status.json
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          if os.environ.get('HISTORY_EMAIL_OUTCOME') == 'failure':
+              print('::warning::History email was not acknowledged; inspect Make separately. Dataset status is in the checkpoint below.')
+          path=Path(os.environ['HISTORY_REPORT_PATH'])
+          summary=Path(os.environ['GITHUB_STEP_SUMMARY'])
+          if path.exists():
+              data=json.loads(path.read_text(encoding='utf-8'))
+              fields=[('Status','status'),('Market','pair'),('Market index','market_index'),
+                      ('Batch end UTC','end'),('Month','month'),('Next uncommitted UTC minute','next_uncommitted_minute_utc'),
+                      ('Reason','reason'),('Error code','error_code')]
+              lines=['## Market history checkpoint','','| Field | Value |','| --- | --- |']
+              for title,key in fields:
+                  value=str(data.get(key) or '-').replace('|','/')
+                  lines.append(f'| {title} | {value} |')
+              with summary.open('a',encoding='utf-8') as out:
+                  out.write('\n'.join(lines)+'\n')
+              print(f"History {data.get('status','UNKNOWN')}; {data.get('pair','')} "
+                    f"next uncommitted minute {data.get('next_uncommitted_minute_utc','unknown')}.")
+          else:
+              with summary.open('a',encoding='utf-8') as out:
+                  out.write('## Market history checkpoint\n\nNo status file was created.\n')
+          PY
+
+      - name: Remove private source and temporary report
+        if: always()
+        env:
+          HISTORY_REPORT_PATH: ${{ runner.temp }}/history-status.json
+        run: |
+          rm -rf private_source
+          rm -f "$HISTORY_REPORT_PATH"

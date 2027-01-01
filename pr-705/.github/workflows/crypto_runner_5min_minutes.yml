@@ -1,0 +1,122 @@
+name: "Crypto Logger | 1m verification and retry"
+on:
+  schedule:
+    - cron: '47 6 * * *'
+    - cron: '17 11 * * *'
+  workflow_dispatch:
+    inputs:
+      day:
+        description: Closed UTC day to verify (YYYY-MM-DD)
+        required: true
+        type: string
+      through:
+        description: Optional inclusive last closed UTC day for historical verification
+        type: string
+      pair:
+        description: Optional roster pair, for example BTCUSDT
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: ready-data-ordered-writer
+  cancel-in-progress: false
+  queue: max
+jobs:
+  verify:
+    name: Verify independent minute evidence
+    if: >-
+      github.ref == 'refs/heads/main' && vars.FIVE_MINUTE_MINUTES == 'enabled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/csv-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+      - name: Verify protected mode and release
+        id: release
+        run: |
+          set -euo pipefail
+          python scripts/verify_collection_mode.py --require v2
+          python scripts/validate_release_manifest.py --manifest config/csv-release.json --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
+          echo "first=$(jq -er .first_slot_utc config/five_minute_collection.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: ${{ steps.release.outputs.private_code_sha }}
+          path: private_source
+          persist-credentials: false
+      - name: Check release and CSV capabilities before data access
+        env:
+          PIN: ${{ steps.release.outputs.private_code_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$PIN"
+          python private_source/binance_history/csv_preflight.py
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: runtime-data
+          fetch-depth: 0
+          path: private_data
+          sparse-checkout: |
+            /csv_state.json
+            /.price_log.csv.transaction.json
+            /five_minute/partition_manifest.json
+            /data/ready/progress/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Verify published exchange bundles in the independent minute store
+        env:
+          HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          DATA_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
+          HISTORY_CODE_SHA: ${{ steps.release.outputs.private_code_sha }}
+          READY_LOGGER_START: ${{ steps.release.outputs.first }}
+          READY_OPERATION: verify
+          CRON: ${{ github.event.schedule }}
+          READY_DAY: ${{ inputs.day }}
+          READY_END: ${{ inputs.through }}
+          READY_PAIR: ${{ inputs.pair }}
+          V2_MINUTES_ONLY: enabled
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$HISTORY_CODE_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            export READY_DAY="$(date -u +%F)"
+            case "$CRON" in
+              '47 6 * * *') export READY_OPERATION=recent READY_DAY="$(date -u -d yesterday +%F)" ;;
+              '17 11 * * *') export READY_OPERATION=minute-retry ;;
+              *) exit 1 ;;
+            esac
+          fi
+          [[ "$READY_DAY" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]]
+          case "$READY_OPERATION" in
+            recent|verify)
+              [[ "$READY_DAY" < "$(date -u +%F)" ]]
+              if [[ -n "$READY_END" ]]; then
+                [[ "$READY_OPERATION" == verify && "$READY_END" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]]
+                [[ "$READY_END" < "$(date -u +%F)" && ! "$READY_END" < "$READY_DAY" ]]
+                export READY_OPERATION=history
+              fi ;;
+            minute-retry) [[ "$GITHUB_EVENT_NAME" == schedule ]] ;;
+            *) exit 1 ;;
+          esac
+          test -n "$DATA_TOKEN"
+          cd private_data
+          git config user.name github-actions
+          git config user.email actions@github.com
+          export GIT_ASKPASS="$RUNNER_TEMP/minute-askpass"
+          trap 'rm -f "$GIT_ASKPASS"' EXIT
+          umask 077
+          printf '%s\n' '#!/bin/sh' 'case "$1" in *Username*) echo x-access-token;; *Password*) echo "$DATA_TOKEN";; *) exit 1;; esac' > "$GIT_ASKPASS"
+          chmod 700 "$GIT_ASKPASS"
+          python ../private_source/binance_history/ready_git.py

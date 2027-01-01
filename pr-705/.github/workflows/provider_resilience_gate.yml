@@ -1,0 +1,289 @@
+name: "Crypto Logger | Staging"
+run-name: "Crypto Logger | Staging | Offline Safety & Regression"
+
+on:
+  push:
+    branches:
+      - staging
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crypto-provider-resilience-staging
+  cancel-in-progress: false
+
+jobs:
+  offline-verification:
+    name: Regression, recovery-budget and security verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: "01 Require staging isolation"
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/staging" || {
+            echo "This verification gate runs only from refs/heads/staging"
+            exit 1
+          }
+
+      - name: "02 Checkout public staging read-only"
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Load pinned private runner support
+        uses: ./.github/actions/runner-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+
+      - name: "03 Validate protected production release authority"
+        id: release
+        run: |
+          set -euo pipefail
+          python scripts/validate_release_manifest.py \
+            --mode review \
+            --github-output "$GITHUB_OUTPUT"
+          python -m compileall -q scripts
+
+      - name: "04 Validate private read credential"
+        env:
+          PRIVATE_CODE_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIVATE_CODE_TOKEN" || {
+            echo "No effective private code-read token is configured"
+            exit 1
+          }
+
+      - name: "05 Checkout private staging read-only"
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: dulnasavin/Repository-name-crypto-tracker-Private-Yes
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          ref: staging
+          path: private_logger
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: "06 Checkout pinned private release read-only"
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ steps.release.outputs.private_repository }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
+          ref: ${{ steps.release.outputs.private_code_sha }}
+          path: private_release
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: "07 Prove non-production boundary"
+        env:
+          EXPECTED_RELEASE_SHA: ${{ steps.release.outputs.private_code_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C private_logger branch --show-current)" = "staging"
+          test "$(git -C private_release rev-parse HEAD)" = "$EXPECTED_RELEASE_SHA"
+          test -s "private_logger/Crypto Logger-Private Repo/provider_network_recovery.py"
+          test -s "private_logger/Crypto Logger-Private Repo/s2_network_manager.py"
+          test -s "private_logger/Crypto Logger-Private Repo/vpn_auth_recovery/recovery_controller.py"
+          for source_dir in private_logger private_release; do
+            test -s "$source_dir/Crypto Logger-Private Repo/manage_csv_file_lifecycle.py"
+            test -s "$source_dir/Crypto Logger-Private Repo/tests/test_manage_csv_file_lifecycle.py"
+            for mutable_file in price_log.csv csv_state.json provider_incident_state.json runtime_manifest.json; do
+              test ! -e "$source_dir/$mutable_file" || {
+                echo "Mutable runtime file leaked into a private code snapshot: $mutable_file"
+                exit 1
+              }
+            done
+          done
+          test ! -d private_data
+          test ! -e private_release/runtime_manifest.json
+          echo "Runtime-data checkout: absent"
+          echo "Neon credential usage: absent"
+          echo "Live VPN/provider execution: absent"
+
+      - name: "08 Set up Python 3.13"
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: private_logger/Crypto Logger-Private Repo/requirements-dev.lock
+
+      - name: "09 Install hermetic development environment"
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        run: >-
+          python -m pip install
+          --require-hashes
+          --only-binary=:all:
+          --requirement "private_logger/Crypto Logger-Private Repo/requirements-dev.lock"
+
+      - name: "10 Compile all private Python"
+        run: >-
+          python -m compileall -q
+          "private_logger/Crypto Logger-Private Repo"
+          "private_logger/Neon Sync"
+          "private_logger/Neon Weekly Audit"
+
+      - name: "10.5 Start isolated local PostgreSQL fixture"
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql.service
+          DB_TEST_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(24))')"
+          echo "::add-mask::$DB_TEST_PASSWORD"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE USER neon_handoff_test WITH PASSWORD '$DB_TEST_PASSWORD'"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE DATABASE neon_handoff_test OWNER neon_handoff_test"
+          echo "NEON_HANDOFF_TEST_DATABASE_URL=postgresql://neon_handoff_test:${DB_TEST_PASSWORD}@127.0.0.1:5432/neon_handoff_test" >> "$GITHUB_ENV"
+
+      - name: Verify V2 routing and require release regression coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_tests="private_release/Crypto Logger-Private Repo/tests"
+          test -s "$release_tests/test_five_minute_store.py"
+          test -s "$release_tests/test_five_minute_archive.py"
+          for source in private_logger private_release; do
+            logger="$source/Crypto Logger-Private Repo"
+            for component in store archive maintenance gaps outage; do
+              if [[ -f "$logger/five_minute_$component.py" ]]; then
+                test -s "$logger/tests/test_five_minute_$component.py" || {
+                  echo "::error::Missing five-minute regression suite for $component"
+                  exit 1
+                }
+              fi
+            done
+            if [[ -f "$source/binance_history/live_minute_state.py" ]]; then
+              test -s "$source/binance_history/test_live_minute_state.py"
+              python -m unittest discover -s "$source/binance_history" -p 'test_live_minute_state.py'
+            fi
+          done
+          PYTHONPATH=scripts python - <<'PYTHON'
+          import unittest
+          from crypto_runner_5min_handoff import HandoffError, choose_lane
+
+          class RoutingTests(unittest.TestCase):
+              def test_busy_lanes_and_duplicate_dispatch(self):
+                  slot = "2026-12-01T00:05:00Z"
+                  runs = []
+                  inventory = {"workflow_runs": runs}
+                  for lane in ("main", "main2", "main3"):
+                      self.assertEqual(choose_lane(inventory, slot), lane)
+                      runs.append({"status": "queued",
+                                   "display_title": f"Crypto Logger | {lane} | 2026-12-01T00:00:00Z"})
+                  with self.assertRaises(HandoffError):
+                      choose_lane(inventory, slot)
+                  runs.clear()
+                  runs.append({"status": "completed", "display_title": f"Crypto Logger | main | {slot}"})
+                  with self.assertRaises(HandoffError):
+                      choose_lane(inventory, slot)
+                  runs[0] = {"status": "in_progress", "display_title": "unknown"}
+                  with self.assertRaises(HandoffError):
+                      choose_lane(inventory, slot)
+
+          unittest.main()
+          PYTHON
+
+      - name: "11 Run complete private regression suite"
+        working-directory: private_logger
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          export PYTHONPATH="${GITHUB_WORKSPACE}/private_logger/Crypto Logger-Private Repo:${GITHUB_WORKSPACE}/private_logger/Crypto Logger-Private Repo/windows_debug_helper:${GITHUB_WORKSPACE}/private_logger/Crypto Logger-Private Repo/vpn_auth_recovery:${GITHUB_WORKSPACE}/private_logger/Neon Sync:${GITHUB_WORKSPACE}/private_logger/Neon Weekly Audit"
+          while IFS= read -r -d '' test_file; do
+            python "$test_file"
+          done < <(
+            find \
+              "Crypto Logger-Private Repo" \
+              "Neon Sync" \
+              "Neon Weekly Audit" \
+              -type f -name 'test_*.py' -print0 | sort -z
+          )
+
+      - name: "12 Verify bounded S2 recovery policy"
+        working-directory: private_logger/Crypto Logger-Private Repo
+        run: |
+          set -euo pipefail
+          python -m unittest -v \
+            tests.test_provider_network_recovery \
+            tests.test_recovery_controller_retry \
+            tests.test_s2_network_manager \
+            tests.test_provider_error_classification.RuntimeBudgetTests \
+            tests.test_network_security.NetworkManagerSecurityTests.test_reconnect_tears_down_managed_tunnel_before_connecting_again
+
+      - name: "13 Run static and security gates"
+        run: |
+          set -euo pipefail
+          python -m ruff check --select E9,F63,F7,F82 private_logger
+          python -m bandit --quiet --recursive \
+            --severity-level medium --confidence-level medium \
+            --exclude "private_logger/Crypto Logger-Private Repo/tests,private_logger/Crypto Logger-Private Repo/windows_debug_helper/test_crypto_debug_helper.py" \
+            "private_logger/Crypto Logger-Private Repo"
+
+      - name: "14 Verify the exact pinned release in its own dependency environment"
+        env:
+          EXPECTED_RELEASE_SHA: ${{ steps.release.outputs.private_code_sha }}
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(git -C private_release rev-parse HEAD)" = "$EXPECTED_RELEASE_SHA"
+          RELEASE_PYTHON="${RUNNER_TEMP}/pinned-release-env/bin/python"
+          python -m venv "${RUNNER_TEMP}/pinned-release-env"
+          "$RELEASE_PYTHON" -m pip install \
+            --require-hashes --only-binary=:all: \
+            --requirement "private_release/Crypto Logger-Private Repo/requirements-dev.lock"
+          "$RELEASE_PYTHON" -m pip check
+          "$RELEASE_PYTHON" "private_release/Crypto Logger-Private Repo/csv_integrity.py" --help | grep -q -- --continue-deletion
+          "$RELEASE_PYTHON" "private_release/Crypto Logger-Private Repo/manage_csv_file_lifecycle.py" --help | grep -q -- prepare-logger
+          "$RELEASE_PYTHON" "private_release/Neon Weekly Audit/scheduled_reconciliation.py" --help | grep -q -- --runtime-repository
+          "$RELEASE_PYTHON" "private_release/Neon Weekly Audit/neon_audit.py" --help | grep -q -- check-and-apply
+          "$RELEASE_PYTHON" "private_release/Neon Weekly Audit/neon_maintenance.py" --help | grep -q -- continue-purge
+          "$RELEASE_PYTHON" "private_release/Neon Weekly Audit/neon_maintenance.py" --help | grep -q -- clear-tables
+          test -s "private_release/Neon Weekly Audit/neon_table_maintenance.py"
+          "$RELEASE_PYTHON" "private_release/Crypto Logger-Private Repo/csv_audit.py" --help | grep -q -- --publish
+          "$RELEASE_PYTHON" - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+          script = """set -euo pipefail
+          cd private_logger/"Crypto Logger-Private Repo"
+          export PYTHONPATH="$PWD:$(dirname "$PWD")/Neon Weekly Audit"
+          python provider_consensus.py persist-incident --help >/dev/null
+          python -m unittest discover -s tests -p 'test_*.py' -v
+          """
+          environment = dict(os.environ)
+          environment.pop('PYTHONPATH', None)
+          environment['PATH'] = str(Path(sys.executable).parent) + os.pathsep + environment['PATH']
+          with tempfile.TemporaryDirectory(prefix='main-regression-') as directory:
+              (Path(directory) / 'private_logger').symlink_to(Path('private_release').resolve(), target_is_directory=True)
+              subprocess.run(['bash', '-euo', 'pipefail', '-c', script], cwd=directory,
+                             env=environment, check=True)
+          print('Provider and recovery regression suite passed against the pinned release.')
+          PY
+          cd private_release
+          export PYTHONPATH="${GITHUB_WORKSPACE}/private_release/Crypto Logger-Private Repo:${GITHUB_WORKSPACE}/private_release/Crypto Logger-Private Repo/windows_debug_helper:${GITHUB_WORKSPACE}/private_release/Crypto Logger-Private Repo/vpn_auth_recovery:${GITHUB_WORKSPACE}/private_release/Neon Sync:${GITHUB_WORKSPACE}/private_release/Neon Weekly Audit"
+          "$RELEASE_PYTHON" -m compileall -q \
+            "Crypto Logger-Private Repo" "Neon Sync" "Neon Weekly Audit"
+          test -s "Neon Weekly Audit/test_neon_handoff_postgres.py"
+          test -s "Crypto Logger-Private Repo/tests/test_manage_csv_file_lifecycle.py"
+          while IFS= read -r -d '' test_file; do
+            "$RELEASE_PYTHON" "$test_file"
+          done < <(
+            find "Crypto Logger-Private Repo" "Neon Sync" "Neon Weekly Audit" \
+              -type f -name 'test_*.py' -print0 | sort -z
+          )
+          "$RELEASE_PYTHON" -m ruff check --select E9,F63,F7,F82 \
+            "Crypto Logger-Private Repo" "Neon Sync" "Neon Weekly Audit"
+          {
+            echo "## Pinned release verification"
+            echo "- Private source: \`$EXPECTED_RELEASE_SHA\`"
+            echo "- Complete regression suite passed with the release's own locked dependencies."
+            echo "- PostgreSQL/Git tests used a disposable localhost database."
+          } >> "$GITHUB_STEP_SUMMARY"

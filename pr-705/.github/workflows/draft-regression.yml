@@ -1,0 +1,155 @@
+name: Draft runner regression
+on:
+  pull_request:
+    branches: [main, staging]
+  push:
+    branches: [staging]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: draft-runner-regression-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Validate the public workflow tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' path; do
+            case "$path" in .github/*.yml|.github/*.yaml) ;; *) echo "Unexpected public file: $path"; exit 1 ;; esac
+            ruby -rpsych -e 'Psych.parse_stream(File.read(ARGV.fetch(0)))' "$path"
+          done < <(git ls-files -z)
+      - name: Verify private checkout wiring without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruby -rpsych - <<'RUBY'
+          action = Psych.safe_load(File.read(".github/actions/runner-support/action.yml"))
+          abort "Missing required checkout input" unless action.dig("inputs", "token", "required") == true
+          steps = action.fetch("runs").fetch("steps")
+          checkouts = steps.select { |step| step.fetch("uses", "").start_with?("actions/checkout@") }
+          abort "Expected one support checkout" unless checkouts.length == 1
+          options = checkouts.first.fetch("with")
+          expected = '$' + '{{ inputs.token }}'
+          abort "Private checkout must receive the input token" unless options["token"] == expected
+          abort "Do not persist checkout credentials" unless options["persist-credentials"] == false
+          abort "Support revision must be pinned" unless /\A[0-9a-f]{40}\z/.match?(options.fetch("ref"))
+          RUBY
+      - name: Check schedule gates and read-only access without production secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruby -rpsych - <<'RUBY'
+          load_flow = lambda { |name| Psych.safe_load(File.read(".github/workflows/crypto_runner_5min_#{name}.yml")) }
+          scheduled = lambda do |flow|
+            triggers = flow["on"] || flow.fetch(true)
+            triggers.fetch("schedule").map { |entry| entry.fetch("cron") }.sort
+          end
+          prices = %w[binance_history_100 binance_live_102 kraken_live_102].map do |file|
+            Psych.safe_load(File.read(".github/workflows/#{file}.yml"))
+          end
+          pins = prices.map { |flow| flow.fetch("env").fetch("HISTORY_CODE_SHA") }.uniq
+          abort "History and live must share the same pinned handoff" unless pins.size == 1 && /\A[0-9a-f]{40}\z/.match?(pins.first)
+          history = prices.first
+          modes = (history["on"] || history.fetch(true)).dig("workflow_dispatch","inputs","mode","options")
+          abort "Historical extension must be selectable" unless modes.include?("extend")
+          batch = history.dig("jobs","history","steps").find { |s| s.dig("env","HISTORY_MAX_MINUTES") }
+          abort "Kraken batch exceeds its time limit" unless (1..330).cover?(Integer(batch.dig("env","HISTORY_MAX_MINUTES")))
+          %w[binance kraken].each do |exchange|
+            abort "Missing extension route" unless batch.fetch("run").include?("#{exchange}:extend")
+          end
+          maintenance = load_flow.call("maintenance")
+          Dir.glob(".github/workflows/crypto_runner_5min*.yml").each do |path|
+            source = File.read(path)
+            abort "Retired shared credential in #{path}" if source.include?("PRIVATE_REPO_TOKEN")
+            flow = Psych.safe_load(source, aliases: true)
+            flow.fetch("jobs").each_value do |job|
+              job.fetch("steps", []).each do |step|
+                next unless step.fetch("uses", "").start_with?("actions/checkout@")
+                opts = step.fetch("with", {})
+                next unless opts.key?("repository")
+                abort "Checkout must use read-only credentials in #{path}" unless opts["token"] == '$' + '{{ secrets.PRIVATE_CODE_READ_TOKEN }}' && opts["persist-credentials"] == false
+              end
+            end
+          end
+          archive = load_flow.call("archive")
+          writer = load_flow.call("writer")
+          abort "Unexpected CSV schedule" unless scheduled.call(maintenance) == ["23 2 * * *", "17 4 * * 0", "41 1 25-31 * *", "31 5 3,4,5 * *", "11 10 * * 0"].sort
+          abort "Publication must be internal" unless (archive["on"] || archive.fetch(true)).keys == ["workflow_call"]
+          abort "Publication must isolate failures" unless maintenance.dig("jobs","publish","strategy","fail-fast") == false
+          abort "Missing read-only minute audit" unless maintenance.dig("jobs","minutes","steps").last.dig("env","DATA_TOKEN").include?("inputs.operation != 'audit'")
+          abort "Missing scheduled retry" unless scheduled.call(load_flow.call("minutes")).include?("17 11 * * *")
+          audit = load_flow.call("gap_audit")
+          followup = writer.fetch("jobs").fetch("followup")
+          abort "Follow-up must depend on a successful write" unless followup["needs"] == "write" &&
+            followup["if"].include?("needs.write.result == 'success'") && followup["if"].include?("refs/heads/main")
+          abort "Dispatch job must have only Actions write" unless followup["permissions"] == {"actions"=>"write"}
+          abort "Dispatch job cannot check out code or read secrets" if followup.to_s.include?("secrets.") || followup["steps"].any? { |s| s.key?("uses") }
+          sync = audit.fetch("jobs").fetch("sync")
+          abort "Sync must follow audit on protected main" unless sync["needs"] == "register" &&
+            sync["if"].include?("refs/heads/main") && sync["if"].include?("vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled'")
+          abort "Sync dispatch must have only Actions write" unless sync["permissions"] == {"actions"=>"write"}
+          abort "Sync cannot check out code or read secrets" if sync.to_s.include?("secrets.") || sync["steps"].any? { |s| s.key?("uses") }
+          command = 'gh workflow run crypto_runner_5min_maintenance.yml --ref main -f operation=sync -f month="$MONTHS"'
+          abort "Unexpected sync command" unless sync["steps"].map { |s| s.fetch("run").lines.map(&:strip) } == [["set -euo pipefail", command]]
+          abort "Invalid month source" unless sync.dig("env", "MONTHS") == '$' + '{{ needs.register.outputs.months }}'
+          abort "Writer must defer sync after quick dispatch" unless followup["steps"].last.fetch("if").include?("steps.quick.outcome != 'success'")
+          [maintenance, archive, writer, audit].each do |flow|
+            abort "Require read-only workflow token" unless flow["permissions"] == {"contents"=>"read"}
+            abort "Unreviewed job permission override" if flow["jobs"].values.any? { |job| job.key?("permissions") && !job.equal?(followup) && !job.equal?(sync) }
+          end
+          gate = "vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled'"
+          plan = maintenance.fetch("jobs").fetch("plan")
+          abort "Missing maintenance gate" unless plan.fetch("if").include?(gate) && plan["if"].include?("refs/heads/main")
+          audit = load_flow.call("gap_audit")
+          triggers = audit["on"] || audit.fetch(true)
+          abort "Audit must be dispatch-only" unless triggers.keys == ["workflow_dispatch"]
+          scope = triggers.dig("workflow_dispatch", "inputs", "scope")
+          abort "Missing audit scopes" unless scope["required"] && scope["options"] == ["quick","hourly","daily"]
+          abort "Invalid audit scope mapping" unless audit.dig("jobs","register","env","SCOPE") == '$' + '{{ inputs.scope }}'
+          abort "Audit opt-in missing" unless audit.dig("jobs","register","if").include?("FIVE_MINUTE_AUDIT_AUTOMATION")
+          [maintenance].each do |flow|
+            events = flow["on"] || flow.fetch(true)
+            abort "Require explicit dispatch" unless events.keys.sort == ["schedule","workflow_dispatch"]
+          end
+          expected_runs = ["gh workflow run crypto_runner_5min_gap_audit.yml --ref main -f scope=quick",
+                           "gh workflow run crypto_runner_5min_maintenance.yml --ref main -f operation=sync"]
+          abort "Invalid writer handoff" unless followup["steps"].map { |step| step["run"] } == expected_runs
+          abort "Missing sync gate" unless plan["if"].include?("inputs.operation != 'sync'")
+          abort "Writer may only save receipts" if writer["jobs"].key?("materialize")
+          abort "No raw minute recovery" if maintenance.to_s.include?("ALLOW_MINUTE_REPAIR")
+          abort "Missing archive gate" unless archive.dig("jobs","archive","if").include?("vars.FIVE_MINUTE_ARCHIVE_AUTOMATION == 'enabled'")
+          steps = maintenance.dig("jobs","maintenance","steps")
+          (plan.fetch("steps") + steps).each do |step|
+            next unless step.fetch("uses","").start_with?("actions/checkout@")
+            options = step.fetch("with")
+            abort "Persisted checkout token" unless options["persist-credentials"] == false
+            next unless options.key?("repository")
+            abort "Private checkout must use read credentials" unless options["token"] == '$' + '{{ secrets.PRIVATE_CODE_READ_TOKEN }}'
+          end
+          write = steps.filter_map { |s| s.dig("env","WRITE_TOKEN") }
+          expected = '$' + "{{ (env.OP != 'audit' && env.OP != 'baseline-audit') && secrets.PRIVATE_DATA_WRITE_TOKEN || '' }}"
+          abort "Audit cannot receive write credentials" unless write == [expected]
+          RUBY
+      - name: Check collector writer dispatch permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruby -rpsych - <<'RUBY'
+          flow = Psych.safe_load(File.read(".github/workflows/crypto_runner_5min.yml"), aliases: true)
+          jobs = flow.fetch("jobs")
+          owners = jobs.select do |_name, job|
+            job.fetch("steps").any? { |step| step.fetch("run", "").include?("gh workflow run crypto_runner_5min_writer.yml") }
+          end.keys
+          abort "Expected collector to dispatch the writer" unless owners == ["run-logger"]
+          abort "Workflow defaults must remain read-only" unless flow["permissions"] == {"contents" => "read"}
+          write_jobs = jobs.select { |_name, job| job.dig("permissions", "actions") == "write" }.keys
+          abort "Only the writer dispatch job needs Actions write" unless write_jobs == owners
+          RUBY
