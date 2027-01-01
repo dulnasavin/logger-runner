@@ -1,5 +1,5 @@
-name: Binance Live | 102 Markets
-run-name: Binance Live | batch ${{ github.run_number }}
+name: Binance Daily Archives | 102 Markets
+run-name: Binance Daily Archives | batch ${{ github.run_number }}
 
 on:
   schedule:
@@ -21,7 +21,7 @@ concurrency:
 
 env:
   PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-  HISTORY_CODE_SHA: 384af7ec96c5ae08161e07d0ad433b5327b822b8
+  HISTORY_CODE_SHA: 37d4d0ab347c3a5eb240bcce78a4c4aa3e96831a
 
 jobs:
   live:
@@ -30,7 +30,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'schedule' && vars.V2_DAILY_MINUTE_COLLECTION == 'enabled'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 330
     steps:
       - name: Checkout public workflow support
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -54,6 +54,16 @@ jobs:
         with:
           python-version: '3.13'
 
+      - name: Check pinned exchange recovery entry point
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$HISTORY_CODE_SHA"
+          cd private_source/binance_history
+          for module in daily_archives.py extension.py binance_inventory.py live.py live_network.py live_coverage.py; do
+            test -s "$module"
+            python -m py_compile "$module"
+          done
+
       - name: Verify history and live regression tests
         run: python -m unittest discover -s private_source/binance_history -p 'test_*.py' -q
 
@@ -68,15 +78,14 @@ jobs:
           vpn2_password: ${{ secrets.VPN2_PASSWORD }}
           secret_update_token: ${{ secrets.VPN_SECRET_UPDATE_TOKEN }}
 
-      - name: Check verified history gate and collect closed minutes
+      - name: Check Binance base and resume official archives through yesterday UTC
         env:
           HISTORY_LIVE_PRODUCTION: 'YES'
           PYTHONPATH: ${{ github.workspace }}/private_source/Crypto Logger-Private Repo
           HISTORY_LIVE_PAIR: ${{ inputs.pair || '' }}
-          HISTORY_LIVE_MAX_MINUTES: '55'
           HISTORY_LIVE_COVERAGE_PATH: ${{ runner.temp }}/binance-live-coverage.json
           HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
-        run: python private_source/binance_history/live.py
+        run: python private_source/binance_history/daily_archives.py
 
       - name: Retain per-market attempt outcome
         if: always()
@@ -99,5 +108,3 @@ jobs:
       - name: Remove private source
         if: always()
         run: rm -rf private_source
-
-

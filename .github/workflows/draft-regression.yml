@@ -52,7 +52,7 @@ jobs:
             triggers = flow["on"] || flow.fetch(true)
             triggers.fetch("schedule").map { |entry| entry.fetch("cron") }.sort
           end
-          prices = %w[binance_history_100 binance_live_102 kraken_live_102].map do |file|
+          prices = %w[binance_history_100 binance_live_102].map do |file|
             Psych.safe_load(File.read(".github/workflows/#{file}.yml"))
           end
           pins = prices.map { |flow| flow.fetch("env").fetch("HISTORY_CODE_SHA") }.uniq
@@ -61,10 +61,11 @@ jobs:
           modes = (history["on"] || history.fetch(true)).dig("workflow_dispatch","inputs","mode","options")
           abort "Historical extension must be selectable" unless modes.include?("extend")
           batch = history.dig("jobs","history","steps").find { |s| s.dig("env","HISTORY_MAX_MINUTES") }
-          abort "Kraken batch exceeds its time limit" unless (1..330).cover?(Integer(batch.dig("env","HISTORY_MAX_MINUTES")))
-          %w[binance kraken].each do |exchange|
-            abort "Missing extension route" unless batch.fetch("run").include?("#{exchange}:extend")
-          end
+          abort "Binance batch exceeds its time limit" unless (1..330).cover?(Integer(batch.dig("env","HISTORY_MAX_MINUTES")))
+          abort "Missing archive extension" unless batch.fetch("run").include?("binance:extend")
+          abort "Missing official daily collector" unless prices.last.to_s.include?("binance_history/daily_archives.py")
+          abort "Unexpected second venue" unless (history["on"] || history.fetch(true)).dig("workflow_dispatch","inputs","exchange","options") == ["binance"]
+          abort "Unexpected live price route" if prices.last.to_s.include?("binance_history/live.py")
           maintenance = load_flow.call("maintenance")
           Dir.glob(".github/workflows/crypto_runner_5min*.yml").each do |path|
             source = File.read(path)
@@ -81,8 +82,11 @@ jobs:
           end
           archive = load_flow.call("archive")
           writer = load_flow.call("writer")
-          abort "Unexpected CSV schedule" unless scheduled.call(maintenance) == ["23 2 * * *", "17 4 * * 0", "41 1 25-31 * *"].sort
-          abort "Unexpected closeout schedule" unless scheduled.call(archive) == ["31 5 3,4,5 * *"]
+          abort "Unexpected CSV schedule" unless scheduled.call(maintenance) == ["23 2 * * *", "17 4 * * 0", "41 1 25-31 * *", "31 5 3,4,5 * *", "11 10 * * 0"].sort
+          abort "Publication must be internal" unless (archive["on"] || archive.fetch(true)).keys == ["workflow_call"]
+          abort "Publication must isolate failures" unless maintenance.dig("jobs","publish","strategy","fail-fast") == false
+          abort "Missing read-only minute audit" unless maintenance.dig("jobs","minutes","steps").last.dig("env","DATA_TOKEN").include?("inputs.operation != 'audit'")
+          abort "Missing scheduled retry" unless scheduled.call(load_flow.call("minutes")).include?("17 11 * * *")
           audit = load_flow.call("gap_audit")
           followup = writer.fetch("jobs").fetch("followup")
           abort "Follow-up must depend on a successful write" unless followup["needs"] == "write" &&

@@ -7,13 +7,13 @@ on:
       exchange:
         description: Select the exchange to import
         type: choice
-        options: [binance, kraken]
+        options: [binance]
         default: binance
         required: true
       mode:
-        description: Use download for base history, q3 for Kraken Q3, then extend through 2026-12-28 UTC
+        description: Use download for base history, then extend through 2026-12-28 UTC
         type: choice
-        options: [plan, download, extend, q3]
+        options: [plan, download, extend]
         default: download
         required: true
       max_files:
@@ -32,7 +32,7 @@ concurrency:
 
 env:
   PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
-  HISTORY_CODE_SHA: 384af7ec96c5ae08161e07d0ad433b5327b822b8
+  HISTORY_CODE_SHA: 37d4d0ab347c3a5eb240bcce78a4c4aa3e96831a
   MAKE_EMAIL_ENABLED: "false"
 
 jobs:
@@ -119,18 +119,8 @@ jobs:
           case "$HISTORY_EXCHANGE:$HISTORY_MODE" in
             binance:plan|binance:download) python private_source/binance_history/run.py ;;
             binance:extend) python private_source/binance_history/extension.py ;;
-            kraken:plan) python private_source/binance_history/kraken_extension.py ;;
-            kraken:download) python private_source/binance_history/kraken_run.py ;;
-            kraken:q3|kraken:extend) python private_source/binance_history/kraken_extension.py ;;
             *) echo 'Unsupported exchange/mode combination' >&2; exit 2 ;;
           esac
-
-      - name: Save Kraken stage evidence after full traversal
-        if: success() && inputs.exchange == 'kraken' && inputs.mode != 'plan'
-        env:
-          HISTORY_REPORT_PATH: ${{ runner.temp }}/history-status.json
-          HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN || secrets.PRIVATE_REPO_TOKEN }}
-        run: python private_source/binance_history/history_gate.py receipt
 
       - name: Stop managed network and clear runtime credentials
         if: always()
@@ -176,7 +166,7 @@ jobs:
               allowed_stages = {'github_storage_setup','github_dispute_inventory','github_failed_upload_recovery',
                                 'github_day_check','github_release','github_upload','binance_completion_gate','configuration',
                                 'binance_checksum_download','binance_archive_download','archive_validation',
-                                'canonical_continuation','market_discovery','q3_archive_import','trade_reconstruction'}
+                                'canonical_continuation'}
               stage = data.get('stage')
               if stage in allowed_stages:
                   print(f'History checkpoint stage: {stage}')

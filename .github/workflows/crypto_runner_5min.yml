@@ -641,7 +641,7 @@ jobs:
       - name: "23.1 Build verified six-hour trusted history snapshot"
         id: history_snapshot
         env:
-          V2_SPOT_FALLBACK: ${{ vars.V2_SPOT_FALLBACK }}
+          V2_SPOT_FALLBACK: disabled  # Older production pins must never request a retired spot feed.
           V2_CONVERTED_FALLBACK: ${{ vars.V2_CONVERTED_FALLBACK }}
           FIVE_MINUTE_HISTORY_CSV_PATH: ${{ github.workspace }}/private_logger/recent_history.csv
         run: |
@@ -663,7 +663,7 @@ jobs:
           BINANCE_SECRET_KEY: ${{ secrets.BINANCE_SECRET_KEY }}
           COINBASE_API_KEY_NAME: ${{ secrets.COINBASE_API_KEY_NAME }}
           COINBASE_API_PRIVATE_KEY: ${{ secrets.COINBASE_API_PRIVATE_KEY }}
-          V2_SPOT_FALLBACK: ${{ vars.V2_SPOT_FALLBACK }}
+          V2_SPOT_FALLBACK: disabled  # Older production pins must never request a retired spot feed.
           V2_CONVERTED_FALLBACK: ${{ vars.V2_CONVERTED_FALLBACK }}
           FIVE_MINUTE_HISTORY_CSV_PATH: ${{ github.workspace }}/private_logger/recent_history.csv
           PROVIDER_REPORT_FILE: ${{ runner.temp }}/provider-report.json

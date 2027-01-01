@@ -1,4 +1,4 @@
-name: "Crypto Logger | Five-minute CSV maintenance"
+name: "Crypto Logger | CSV Maintenance | 1m and 5m"
 on:
   workflow_dispatch:
     inputs:
@@ -6,12 +6,19 @@ on:
         type: choice
         required: true
         default: audit
-        options: [audit, repair, prepare, baseline-audit, baseline-repair, daily-recover, weekly-maintain, sync]
+        options: [audit, repair, prepare, baseline-audit, baseline-repair, daily-recover, weekly-maintain, sync, publish]
+      interval:
+        description: Interval for audit, prepare, repair or publication
+        type: choice
+        default: both
+        options: [both, 1m, 5m]
       month:
         description: UTC month YYYY-MM (sync also accepts comma-separated repaired months)
         type: string
         required: false
   schedule:
+    - cron: '31 5 3,4,5 * *'
+    - cron: '11 10 * * 0'
     - cron: '23 2 * * *'
     - cron: '17 4 * * 0'
     - cron: '41 1 25-31 * *'
@@ -25,9 +32,12 @@ concurrency:
 
 jobs:
   plan:
-    name: Plan CSV checks
+    name: Plan 5m checks
     if: >-
       github.ref == 'refs/heads/main' &&
+      inputs.operation != 'publish' && github.event.schedule != '31 5 3,4,5 * *' &&
+      github.event.schedule != '11 10 * * 0' &&
+      (inputs.interval != '1m' || inputs.operation == 'sync' || startsWith(inputs.operation, 'baseline-')) &&
       ((github.event_name == 'workflow_dispatch' && inputs.operation != 'sync') ||
        vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled')
     runs-on: ubuntu-24.04
@@ -86,7 +96,7 @@ jobs:
                   if match or asset or proof:
                       months.add((match or asset or proof)[1].replace("/", "-"))
               tasks = [{"op":"baseline-repair","month":""}]
-              if op == "weekly-maintain" and current not in months:
+              if current not in months:
                   tasks.append({"op":"prepare","month":current})
               tasks.extend({"op":"repair","month":m} for m in sorted(months,reverse=True))
           if len(tasks) > 250:
@@ -96,8 +106,9 @@ jobs:
           PY
 
   maintenance:
-    name: Process CSV scope
-    needs: plan
+    name: "5m · ${{ matrix.op }} · ${{ matrix.month }}"
+    needs: [plan, minutes]
+    if: "!cancelled() && needs.plan.result == 'success'"
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
@@ -112,14 +123,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: ./.github/actions/runner-support
+      - uses: ./.github/actions/csv-support
         with:
           token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
       - name: Validate pin and scope
         id: release
         run: |
           set -euo pipefail
-          python scripts/validate_release_manifest.py --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
+          python scripts/validate_release_manifest.py --manifest config/csv-release.json --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
           case "$OP" in
             baseline-audit|baseline-repair)
               test -z "$MONTH"
@@ -135,7 +146,7 @@ jobs:
                 "/five_minute/ready_index/$MONTH.json" "/five_minute/ready_registry/$MONTH.json" "/five_minute/recovery/$MONTH/" "/data/ready/5m/$dir/" 'ENDPATHS' >> "$GITHUB_OUTPUT"
               for offset in "-1 day" "+1 month"; do
                 edge=$(date -u -d "$MONTH-01 $offset" +%Y/%m/%d)
-                printf '%s\n' "/five_minute/ledger/$edge/" "/five_minute/inbox/$edge/" >> "$GITHUB_OUTPUT.edge"
+                printf '%s\n' "/data/ready/1m/${edge%/*}/manifest.json" "/five_minute/ledger/$edge/" "/five_minute/inbox/$edge/" >> "$GITHUB_OUTPUT.edge"
               done
               echo "edges<<END" >> "$GITHUB_OUTPUT"
               cat "$GITHUB_OUTPUT.edge" >> "$GITHUB_OUTPUT"
@@ -150,6 +161,13 @@ jobs:
           ref: ${{ steps.release.outputs.private_code_sha }}
           path: private_source
           persist-credentials: false
+      - name: Check release and CSV capabilities before data access
+        env:
+          PIN: ${{ steps.release.outputs.private_code_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$PIN"
+          python private_source/binance_history/csv_preflight.py
       - name: Load frozen migration files for baseline operations
         if: startsWith(env.OP, 'baseline-')
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -180,6 +198,7 @@ jobs:
           persist-credentials: false
       - name: Validate and replay against latest private snapshot
         env:
+          DEEP: ${{ github.event.schedule == '17 4 * * 0' || inputs.operation == 'weekly-maintain' }}
           FIRST: ${{ steps.release.outputs.first_slot }}
           PIN: ${{ steps.release.outputs.private_code_sha }}
           HISTORY_STORAGE_TOKEN: ${{ (env.OP == 'repair' || env.OP == 'prepare') && secrets.PRIVATE_CODE_READ_TOKEN || '' }}
@@ -246,6 +265,12 @@ jobs:
               echo "::error::Audit detected differences. Check source health before running repair for the same scope."
               exit "$code"
             fi
+            if jq -e '(.missing_closed_coin_slots // 0) > 0' "$RUNNER_TEMP/ready-result.json" >/dev/null; then
+              echo "::warning::Closed slots lack original observations. Check coverage and recovery evidence."
+            fi
+            if [[ "$DEEP" == true && ( "$OP" == repair || "$OP" == prepare ) ]]; then
+              env -u WRITE_TOKEN -u GIT_ASKPASS -u HISTORY_STORAGE_TOKEN python "$script" audit --month "$MONTH" --first-slot "$FIRST" > "$RUNNER_TEMP/weekly-readback.json"
+            fi
             if jq -e '(.pending_receipts // 0) > 0' "$RUNNER_TEMP/ready-result.json" >/dev/null; then
               echo "::warning::Unapplied receipts remain. Reconcile the ordered writer and repeat the month audit."
             fi
@@ -289,3 +314,171 @@ jobs:
           done
           echo "::error::Three competing updates. Retry after the runtime branch settles."
           exit 1
+
+  minutes:
+    name: 1m · Inspect, prepare and restore monthly files
+    if: >-
+      github.ref == 'refs/heads/main' && vars.FIVE_MINUTE_MINUTES == 'enabled' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.interval != '5m' &&
+        contains(fromJSON('["audit","repair","prepare","daily-recover","weekly-maintain"]'), inputs.operation)) ||
+       (vars.FIVE_MINUTE_CSV_AUTOMATION == 'enabled' &&
+        contains(fromJSON('["23 2 * * *","17 4 * * 0","41 1 25-31 * *"]'), github.event.schedule)))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      PRIVATE_REPOSITORY: dulnasavin/Repository-name-crypto-tracker-Private-Yes
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/csv-support
+        with:
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+      - name: Verify protected mode and release
+        id: release
+        run: |
+          set -euo pipefail
+          python scripts/verify_collection_mode.py --require v2
+          python scripts/validate_release_manifest.py --manifest config/csv-release.json --mode execute --capability runtime_maintenance --github-output "$GITHUB_OUTPUT"
+          echo "first=$(jq -er .first_slot_utc config/five_minute_collection.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: ${{ steps.release.outputs.private_code_sha }}
+          path: private_source
+          persist-credentials: false
+      - name: Check release and CSV capabilities before data access
+        env:
+          PIN: ${{ steps.release.outputs.private_code_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C private_source rev-parse HEAD)" = "$PIN"
+          python private_source/binance_history/csv_preflight.py
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ env.PRIVATE_REPOSITORY }}
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: runtime-data
+          fetch-depth: 0
+          path: private_data
+          sparse-checkout: |
+            /csv_state.json
+            /.price_log.csv.transaction.json
+            /five_minute/partition_manifest.json
+            /data/ready/progress/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Maintain independent minute files
+        env:
+          HISTORY_STORAGE_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          DATA_TOKEN: ${{ inputs.operation != 'audit' && secrets.PRIVATE_DATA_WRITE_TOKEN || '' }}
+          HISTORY_CODE_SHA: ${{ steps.release.outputs.private_code_sha }}
+          READY_LOGGER_START: ${{ steps.release.outputs.first }}
+          OP: ${{ inputs.operation }}
+          MONTH: ${{ inputs.month }}
+          CRON: ${{ github.event.schedule }}
+          V2_MINUTES_ONLY: enabled
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          case "$CRON" in
+            '23 2 * * *') OP=daily-recover ;;
+            '17 4 * * 0') OP=weekly-maintain ;;
+            '41 1 25-31 * *') OP=prepare; MONTH=$(date -u +%Y-%m) ;;
+          esac
+          case "$OP" in
+            audit) test -z "$DATA_TOKEN"; export DATA_TOKEN="$HISTORY_STORAGE_TOKEN" READY_OPERATION=minute-audit ;;
+            prepare) export READY_OPERATION=minute-prepare ;;
+            repair) export READY_OPERATION=minute-repair ;;
+            daily-recover|weekly-maintain)
+              export READY_ALL_MONTHS=enabled
+              MONTH=$(date -u +%Y-%m)
+              export READY_OPERATION=minute-repair
+              if [[ "$OP" == weekly-maintain ]]; then export READY_OPERATION=minute-deep; fi ;;
+            *) exit 1 ;;
+          esac
+          [[ "$MONTH" =~ ^20[2-9][0-9]-(0[1-9]|1[0-2])$ ]]
+          export READY_DAY="$MONTH-01"
+          test -n "$DATA_TOKEN"
+          cd private_data
+          git config user.name github-actions
+          git config user.email actions@github.com
+          export GIT_ASKPASS="$RUNNER_TEMP/minute-askpass"
+          trap 'rm -f "$GIT_ASKPASS"' EXIT
+          umask 077
+          printf '%s\n' '#!/bin/sh' 'case "$1" in *Username*) echo x-access-token;; *Password*) echo "$DATA_TOKEN";; *) exit 1;; esac' > "$GIT_ASKPASS"
+          chmod 700 "$GIT_ASKPASS"
+          python ../private_source/binance_history/ready_git.py
+
+  closeout:
+    name: Identify closed or corrected months
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (inputs.operation == 'publish' ||
+       (vars.FIVE_MINUTE_ARCHIVE_AUTOMATION == 'enabled' &&
+        (github.event.schedule == '31 5 3,4,5 * *' || github.event.schedule == '11 10 * * 0')))
+    runs-on: ubuntu-24.04
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: dulnasavin/Repository-name-crypto-tracker-Private-Yes
+          token: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+          ref: runtime-data
+          fetch-depth: 0
+          sparse-checkout: /csv_state.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: targets
+        env:
+          MONTH: ${{ inputs.month }}
+          INTERVAL: ${{ inputs.interval || 'both' }}
+          CRON: ${{ github.event.schedule }}
+          MINUTES: ${{ vars.FIVE_MINUTE_MINUTES }}
+        run: |
+          python - <<'PYTHON'
+          import datetime as dt, json, os, re, subprocess
+          env = os.environ
+          today = dt.datetime.now(dt.timezone.utc).date()
+          prior = (today.replace(day=1)-dt.timedelta(days=1)).strftime('%Y-%m')
+          wanted = env['INTERVAL']
+          intervals = ['1m','5m'] if wanted=='both' else [wanted]
+          if env['CRON'] and env['MINUTES'] != 'enabled':
+              intervals = ['5m']
+          if env['CRON'] == '11 10 * * 0':
+              names = subprocess.check_output(['git','log','--since=14 days ago','--format=','--name-only',
+                  '--','data/ready/?m/????/??/manifest.json'],text=True)
+              targets = {(m[1],m[2].replace('/','-')) for name in names.splitlines()
+                  if (m:=re.fullmatch(r'data/ready/(1m|5m)/(20[2-9][0-9]/[01][0-9])/manifest.json',name))
+                  and m[1] in intervals and m[2].replace('/','-') <= prior
+                  and (today.day >= 3 or m[2].replace('/','-') < prior)}
+          else:
+              month = prior if env['CRON'] else env['MONTH']
+              if not re.fullmatch(r'20[2-9][0-9]-(0[1-9]|1[0-2])',month) or month > prior:
+                  raise ValueError('Choose a closed month')
+              targets = {(i,month) for i in intervals}
+          rows = [dict(interval=i, month=m) for i,m in sorted(targets)]
+          with open(env['GITHUB_OUTPUT'],'a') as f:
+              print('targets='+json.dumps(rows,separators=(',',':')),file=f)
+          PYTHON
+
+  publish:
+    name: "Publish ${{ matrix.interval }} · ${{ matrix.month }}"
+    needs: closeout
+    if: needs.closeout.outputs.targets != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.closeout.outputs.targets) }}
+    uses: ./.github/workflows/crypto_runner_5min_archive.yml
+    with:
+      month: ${{ matrix.month }}
+      interval: ${{ matrix.interval }}
+    secrets:
+      PRIVATE_CODE_READ_TOKEN: ${{ secrets.PRIVATE_CODE_READ_TOKEN }}
+      PRIVATE_DATA_WRITE_TOKEN: ${{ secrets.PRIVATE_DATA_WRITE_TOKEN }}
